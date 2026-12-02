@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-02T01:09:39",
-  "description": "## [1.14.20](https://github.com/xob0t/morphe-patches/compare/v1.14.19...v1.14.20) (2026-12-02)\n\n### 🐛 Bug Fixes\n\n* **avito:** support version 238.5 ([cef6898](https://github.com/xob0t/morphe-patches/commit/cef68983c1979a0ed6cd4948d1718e92df48bf38))\n* **ozon:** support version 19.46.0 ([7ff97c5](https://github.com/xob0t/morphe-patches/commit/7ff97c5f2525878aaf4a9b650df0e79b0c071632))",
-  "download_url": "https://github.com/xob0t/morphe-patches/releases/download/v1.14.20/patches-1.14.20.mpp",
+  "created_at": "2026-12-02T01:16:24",
+  "description": "## [1.14.21](https://github.com/xob0t/morphe-patches/compare/v1.14.20...v1.14.21) (2026-12-02)\n\n### 🐛 Bug Fixes\n\n* **wildberries:** support version 7.9.1000-rustore ([ac0300c](https://github.com/xob0t/morphe-patches/commit/ac0300cc8eb0348a7dcb5e65356125471430644b))",
+  "download_url": "https://github.com/xob0t/morphe-patches/releases/download/v1.14.21/patches-1.14.21.mpp",
   "signature_download_url": "",
-  "version": "1.14.20"
+  "version": "1.14.21"
 }
