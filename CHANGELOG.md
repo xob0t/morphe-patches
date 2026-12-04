@@ -1,3 +1,9 @@
+## [1.14.22](https://github.com/xob0t/morphe-patches/compare/v1.14.21...v1.14.22) (2026-12-04)
+
+### 🐛 Bug Fixes
+
+* **tbank:** support version 8.8.1 ([b9e5d69](https://github.com/xob0t/morphe-patches/commit/b9e5d69f911193fc59fefccd8a53d543465d8c92))
+
 ## [1.14.21](https://github.com/xob0t/morphe-patches/compare/v1.14.20...v1.14.21) (2026-12-02)
 
 ### 🐛 Bug Fixes
