@@ -14,6 +14,11 @@ internal object Constants {
         appIconColor = 0xFFDD2D,
         targets = listOf(
             AppTarget(
+                version = "8.8.1",
+                versionCode = 13526,
+                minSdk = 28,
+            ),
+            AppTarget(
                 version = "8.7.1",
                 versionCode = 13463,
                 minSdk = 28,
