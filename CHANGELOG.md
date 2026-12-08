@@ -1,3 +1,9 @@
+## [1.14.24](https://github.com/xob0t/morphe-patches/compare/v1.14.23...v1.14.24) (2026-12-08)
+
+### 🐛 Bug Fixes
+
+* **ozon:** support version 19.47.0 ([b779ba3](https://github.com/xob0t/morphe-patches/commit/b779ba35d49e83a0aed6036fccf60b68b2dc26fb))
+
 ## [1.14.23](https://github.com/xob0t/morphe-patches/compare/v1.14.22...v1.14.23) (2026-12-08)
 
 ### 🐛 Bug Fixes
