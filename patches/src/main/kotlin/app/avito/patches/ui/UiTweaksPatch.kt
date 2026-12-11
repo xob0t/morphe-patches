@@ -290,7 +290,7 @@ val uiTweaksPatch = bytecodePatch(
         // --- Hide the "Подписки" and "Подборки" tabs in Избранное -----------------
         // Filter the configured Favorites tabs. Two entry points are tried in
         // order so the patch spans app versions:
-        //   * 227+: the presenter consumer that reads UserFavoritesTabsRenderMode (the
+        //   * 227+: the presenter consumer that calls the tabs_control mapper (the
         //     active path; the obvious builder A.a is bypassed by a feature flag).
         //   * older builds with no render-mode enum (e.g. 226.5): the
         //     UserFavoritesChanges(List, boolean) data-class constructor that every
