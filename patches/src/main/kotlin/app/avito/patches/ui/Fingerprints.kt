@@ -2,7 +2,6 @@ package app.avito.patches.ui
 
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.InstructionLocation
-import app.morphe.patcher.fieldAccess
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.opcode
 import app.morphe.patcher.string
@@ -25,17 +24,21 @@ object VisualRubricatorElementFingerprint : Fingerprint(
  * This is the point the active screen actually goes through (the obvious builder
  * `A.a` is bypassed by a feature flag), so hooking here drops the subscriptions
  * tab regardless of how the list was built. Identified by its stable shape: a
- * `void` method taking a single `List` whose body reads the (non-obfuscated)
- * `UserFavoritesTabsRenderMode` enum — unique to this method. Not pinned to
- * `user_favorites`: Avito 235.1 repackaged the presenter into the default package.
+ * `void` method taking a single `List` that calls the static `tabs_control`
+ * mapper (see [FavoritesTabsControlMapperFingerprint]); it is the only caller.
+ * Avito 239.0 removed the `UserFavoritesTabsRenderMode` experiment this used to
+ * key on. Not pinned to a class: Avito 235.1 repackaged the presenter into the
+ * default package.
  */
 object FavoritesTabsConsumerFingerprint : Fingerprint(
     returnType = "V",
     parameters = listOf("Ljava/util/List;"),
-    // The method reads UserFavoritesTabsRenderMode enum values; match a field access
-    // of that (non-obfuscated) type rather than scanning every instruction's reference.
     filters = listOf(
-        fieldAccess(type = "Lcom/avito/android/user_favorites/UserFavoritesTabsRenderMode;"),
+        methodCall(
+            definingClass = "Lcom/avito/android/user_favorites/tabs_control/",
+            returnType = "Lcom/avito/android/user_favorites/tabs_control/",
+            opcodes = listOf(Opcode.INVOKE_STATIC, Opcode.INVOKE_STATIC_RANGE),
+        ),
     ),
 )
 

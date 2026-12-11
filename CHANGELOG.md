@@ -1,45 +1,8 @@
-## [1.14.24](https://github.com/xob0t/morphe-patches/compare/v1.14.23...v1.14.24) (2026-12-08)
+## [1.14.25-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.14.24...v1.14.25-dev.1) (2026-12-11)
 
 ### 🐛 Bug Fixes
 
-* **ozon:** support version 19.47.0 ([b779ba3](https://github.com/xob0t/morphe-patches/commit/b779ba35d49e83a0aed6036fccf60b68b2dc26fb))
-
-## [1.14.23](https://github.com/xob0t/morphe-patches/compare/v1.14.22...v1.14.23) (2026-12-08)
-
-### 🐛 Bug Fixes
-
-* **wildberries:** support version 7.9.2001-rustore ([feebbc9](https://github.com/xob0t/morphe-patches/commit/feebbc94ae557cc3593d108cc7301dc8911a173c))
-
-## [1.14.22](https://github.com/xob0t/morphe-patches/compare/v1.14.21...v1.14.22) (2026-12-04)
-
-### 🐛 Bug Fixes
-
-* **tbank:** support version 8.8.1 ([b9e5d69](https://github.com/xob0t/morphe-patches/commit/b9e5d69f911193fc59fefccd8a53d543465d8c92))
-
-## [1.14.21](https://github.com/xob0t/morphe-patches/compare/v1.14.20...v1.14.21) (2026-12-02)
-
-### 🐛 Bug Fixes
-
-* **wildberries:** support version 7.9.1000-rustore ([ac0300c](https://github.com/xob0t/morphe-patches/commit/ac0300cc8eb0348a7dcb5e65356125471430644b))
-
-## [1.14.20](https://github.com/xob0t/morphe-patches/compare/v1.14.19...v1.14.20) (2026-12-02)
-
-### 🐛 Bug Fixes
-
-* **avito:** support version 238.5 ([cef6898](https://github.com/xob0t/morphe-patches/commit/cef68983c1979a0ed6cd4948d1718e92df48bf38))
-* **ozon:** support version 19.46.0 ([7ff97c5](https://github.com/xob0t/morphe-patches/commit/7ff97c5f2525878aaf4a9b650df0e79b0c071632))
-
-## [1.14.19](https://github.com/xob0t/morphe-patches/compare/v1.14.18...v1.14.19) (2026-11-24)
-
-### 🐛 Bug Fixes
-
-* **wildberries:** support version 7.9.0000-rustore ([0e43165](https://github.com/xob0t/morphe-patches/commit/0e4316550aaee6089c7347eaaebf8de231f9ab27))
-
-## [1.14.18](https://github.com/xob0t/morphe-patches/compare/v1.14.17...v1.14.18) (2026-11-23)
-
-### 🐛 Bug Fixes
-
-* **avito:** support version 238.0 ([#178](https://github.com/xob0t/morphe-patches/issues/178)) ([ef86aab](https://github.com/xob0t/morphe-patches/commit/ef86aabb7391e34a3a08e9d8182b1ba168b2eb24))
+* **avito:** support version 239.1 Favorites tabs ([#197](https://github.com/xob0t/morphe-patches/issues/197)) ([49840a5](https://github.com/xob0t/morphe-patches/commit/49840a564a5129cd462eaaf5c3c690b39b7696ad))
 
 ## [1.14.18-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.14.17...v1.14.18-dev.1) (2026-11-23)
 
