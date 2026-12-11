@@ -1,3 +1,9 @@
+## [1.14.25-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.14.24...v1.14.25-dev.1) (2026-12-11)
+
+### 🐛 Bug Fixes
+
+* **avito:** support version 239.1 Favorites tabs ([#197](https://github.com/xob0t/morphe-patches/issues/197)) ([49840a5](https://github.com/xob0t/morphe-patches/commit/49840a564a5129cd462eaaf5c3c690b39b7696ad))
+
 ## [1.14.18-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.14.17...v1.14.18-dev.1) (2026-11-23)
 
 ### 🐛 Bug Fixes
