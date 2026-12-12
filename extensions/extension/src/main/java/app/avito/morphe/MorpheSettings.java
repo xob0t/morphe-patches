@@ -178,6 +178,33 @@ public final class MorpheSettings {
         }
     }
 
+    /**
+     * Drops the installments ("Рассрочка") chip from the offer page's anchor
+     * row (AdvertDetails.anchorTrustFactors items), which jumps to the credit
+     * block hidden by the same toggle. Anchors are data classes; their
+     * toString() carries the target blockIdentifier and the title text.
+     */
+    public static java.util.List<?> withoutInstallmentAnchors(java.util.List<?> anchors) {
+        if (anchors == null || anchors.isEmpty() || !isEnabled("avito_hide_installments", true)) {
+            return anchors;
+        }
+        try {
+            java.util.ArrayList<Object> kept = new java.util.ArrayList<>(anchors.size());
+            for (Object anchor : anchors) {
+                String text = String.valueOf(anchor).toLowerCase(java.util.Locale.ROOT);
+                boolean installment = text.contains("рассрочк")
+                        || text.contains("blockidentifier=credit")
+                        || text.contains("installment");
+                if (!installment) {
+                    kept.add(anchor);
+                }
+            }
+            return kept.size() == anchors.size() ? anchors : kept;
+        } catch (Throwable ignored) {
+            return anchors;
+        }
+    }
+
     private static boolean isInstallmentBadge(Object badge) {
         if (badge == null) {
             return false;
