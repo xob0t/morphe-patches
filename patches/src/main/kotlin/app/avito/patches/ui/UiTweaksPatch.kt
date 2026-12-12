@@ -277,8 +277,8 @@ private fun ClassDef.hasPublicReservedGetter() = methods.any { method ->
  *  - **Hide the referral-program entry point** on the profile page.
  *  - **Hide the Avito Pro entry point** on the profile page.
  *  - **Hide the discounts-and-offers promo carousel** on the profile page.
- *  - **Hide profile sections** "Может быть интересно", "Инструменты", "Сервисы"
- *    and "Работа и подработка" (each off by default).
+ *  - **Hide profile sections** "Может быть интересно", "Инструменты", "Сервисы",
+ *    "Работа и подработка" and "Благотворительность" (each off by default).
  *
  * Every advertised tweak is required on the supported app target. A missing hook
  * aborts patching so an incomplete build cannot be published.
@@ -291,7 +291,7 @@ val uiTweaksPatch = bytecodePatch(
         "\"Спросите у продавца\" block on offers, expand descriptions by default (no \"Читать далее\"), " +
         "hide reserved offers and offer recommendations, hide profile raffle, referral, Avito Pro and " +
         "offers-carousel promos, " +
-        "optionally hide profile sections (recommendations, tools, services, jobs), " +
+        "optionally hide profile sections (recommendations, tools, services, jobs, charity), " +
         "and hide the Avi assistant tab in the bottom navigation.",
     default = true,
 ) {
@@ -640,6 +640,7 @@ val uiTweaksPatch = bytecodePatch(
             Triple("avito_hide_profile_tools", "Скрыть «Инструменты»", "Убрать блок инструментов продавца"),
             Triple("avito_hide_profile_services", "Скрыть «Сервисы»", "Убрать плитки сервисов Авито"),
             Triple("avito_hide_profile_jobs", "Скрыть «Работа и подработка»", "Убрать блок поиска работы"),
+            Triple("avito_hide_profile_charity", "Скрыть «Благотворительность»", "Убрать блок «#яПомогаю» и добрых подписок"),
         ).forEachIndexed { index, (key, title, summary) ->
             MorpheSettingsRegistry.addSwitch(
                 key = key,
