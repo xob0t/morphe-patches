@@ -1,3 +1,9 @@
+## [1.15.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.15.0-dev.1...v1.15.0-dev.2) (2026-12-12)
+
+### ✨ New Features
+
+* **avito:** optional toggle to hide the profile charity section ([#202](https://github.com/xob0t/morphe-patches/issues/202)) ([0a6feb8](https://github.com/xob0t/morphe-patches/commit/0a6feb8cd79c00a5aea3077106e0f10c1edd3e03))
+
 ## [1.15.0-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.14.26...v1.15.0-dev.1) (2026-12-12)
 
 ### 🐛 Bug Fixes
