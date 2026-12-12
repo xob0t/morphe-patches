@@ -26,6 +26,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
 private const val NAVIGATION_TAB = "Lcom/avito/android/bottom_navigation/NavigationTab;"
 private const val BOTTOM_NAVIGATION_SPACE = "Lcom/avito/android/bottom_navigation/space/BottomNavigationSpace;"
@@ -64,6 +65,39 @@ private fun Instruction.argumentRegisters(): List<Int> = when (this) {
     else -> emptyList()
 }
 
+private const val STRING_BUILDER = "Ljava/lang/StringBuilder;"
+
+/**
+ * Reads an R8-outlined `toString` helper: a static method whose body only builds
+ * a StringBuilder from its own parameters. Returns the parameter indexes in the
+ * order they are appended (a `StringBuilder(String)` constructor argument counts
+ * as the first append), or null when it calls anything but StringBuilder, so callers
+ * fall back to argument order. Wide parameters are rejected because the
+ * caller's register list would no longer line up with parameter indexes.
+ */
+private fun Method.outlinedAppendOrder(): List<Int>? {
+    if (!AccessFlags.STATIC.isSet(accessFlags)) return null
+    val parameters = parameterTypes.map { it.toString() }
+    if (parameters.any { it == "J" || it == "D" }) return null
+    val implementation = implementation ?: return null
+    val firstParameter = implementation.registerCount - parameters.size
+    val order = mutableListOf<Int>()
+    for (instruction in implementation.instructions) {
+        val reference = instruction.methodReferenceOrNull() ?: continue
+        if (reference.definingClass != STRING_BUILDER) return null
+        val appendedRegister = when (reference.name) {
+            "append" -> instruction.argumentRegisters().getOrNull(1)
+            "<init>" -> instruction.argumentRegisters().getOrNull(1)
+            "toString" -> null
+            else -> return null
+        } ?: continue
+        val index = appendedRegister - firstParameter
+        // Constants the helper loads itself (a closing ")") are not arguments.
+        if (index in parameters.indices && index !in order) order += index
+    }
+    return order.takeIf { it.isNotEmpty() }
+}
+
 /**
  * Resolves the field a Kotlin data-class `toString()` prints right after [label].
  *
@@ -71,15 +105,23 @@ private fun Instruction.argumentRegisters(): List<Int> = when (this) {
  * R8 outlines append runs into helpers and loads their arguments in register-
  * allocation order: on 234.0 the rubricator item loads `", title="` before
  * `"…(stringId="`, and both `", rowLine="` and `", rowSpan="` before the textIcon
- * and rowLine reads. The order values are *passed* (to `append` or an outlined
- * helper) is still print order, so each label and field read is recorded when an
- * invoke consumes its register, then the n-th label is paired with the n-th field.
+ * and rowLine reads. Each label and field read is recorded when an invoke consumes
+ * its register, then the n-th label is paired with the n-th field.
+ *
+ * Plain `append` calls consume values in print order. Outlined helpers need not:
+ * on 239.1 ProfileTabContent passes `(hideNotifications, ", hideNotifications=",
+ * ", uxFeedbackDeepLinks=", sb, items)` to a helper that appends `items` first.
+ * So when [resolve] finds the helper's code, its arguments are consumed in the
+ * order the helper appends them (see [outlinedAppendOrder]).
  *
  * Returns null unless the method looks like a plain data-class `toString`: the
  * first label opens with `ClassName(`, label and field counts agree, and [label]
  * occurs exactly once.
  */
-private fun Method.dataClassToStringField(label: String): FieldReference? {
+private fun Method.dataClassToStringField(
+    label: String,
+    resolve: (MethodReference) -> Method?,
+): FieldReference? {
     val owner = definingClass
     val pending = mutableMapOf<Int, Any>()
     val labels = mutableListOf<String>()
@@ -94,10 +136,19 @@ private fun Method.dataClassToStringField(label: String): FieldReference? {
             }
             field != null && instruction.opcode in INSTANCE_FIELD_READS && field.definingClass == owner ->
                 pending[(instruction as TwoRegisterInstruction).registerA] = field
-            else -> instruction.argumentRegisters().forEach { register ->
-                when (val value = pending.remove(register)) {
-                    is String -> labels += value
-                    is FieldReference -> if (value !in fields) fields += value
+            else -> {
+                val arguments = instruction.argumentRegisters()
+                val appended = instruction.methodReferenceOrNull()
+                    ?.takeIf { it.definingClass != "Ljava/lang/StringBuilder;" }
+                    ?.let(resolve)
+                    ?.outlinedAppendOrder()
+                    ?.mapNotNull { arguments.getOrNull(it) }
+                    .orEmpty()
+                (appended + (arguments - appended.toSet())).forEach { register ->
+                    when (val value = pending.remove(register)) {
+                        is String -> labels += value
+                        is FieldReference -> if (value !in fields) fields += value
+                    }
                 }
             }
         }
@@ -114,6 +165,15 @@ private fun Method.dataClassToStringField(label: String): FieldReference? {
  * `ClassName(` prefix of its `toString()`; the field is the one printed after
  * `, items=`. Returns the number of hooked stores.
  */
+private val ITEM_LIST_TYPES = setOf("Ljava/util/List;", "Ljava/util/ArrayList;")
+
+private fun BytecodePatchContext.resolveMethod(reference: MethodReference): Method? =
+    classDefByOrNull(reference.definingClass)?.methods?.firstOrNull { method ->
+        method.name == reference.name &&
+            method.returnType == reference.returnType &&
+            method.parameterTypes.map { it.toString() } == reference.parameterTypes.map { it.toString() }
+    }
+
 private fun BytecodePatchContext.filterDataClassItems(
     sourceFile: String,
     className: String,
@@ -129,7 +189,14 @@ private fun BytecodePatchContext.filterDataClassItems(
             instruction.stringReferenceOrNull()?.startsWith("$className(") == true
         } == true
         if (!namesClass) return@classDefForEach
-        val itemsField = toString.dataClassToStringField(", items=") ?: return@classDefForEach
+        val itemsField = toString.dataClassToStringField(", items=") { resolveMethod(it) }
+            ?: return@classDefForEach
+        // The filters take and return a List. Anything else means the label was
+        // paired with the wrong field, so hook nothing and let the caller fail.
+        if (itemsField.type !in ITEM_LIST_TYPES) {
+            println("UI tweaks: $className items resolved to non-list ${itemsField.name}:${itemsField.type}")
+            return@classDefForEach
+        }
         val cast = if (itemsField.type == "Ljava/util/List;") null else itemsField.type
         mutableClassDefBy(classDef).methods.filter { it.name == "<init>" }.forEach { constructor ->
             val storeIndices = constructor.instructionsOrNull?.toList().orEmpty()
@@ -236,7 +303,7 @@ val uiTweaksPatch = bytecodePatch(
         // neighbouring textIcon Integer is a drawable id, and hooking its getter
         // instead feeds resource id 1 to the tile binder and crashes the home screen.
         val getRowLine = VisualRubricatorElementFingerprint.matchOrNull()?.let { match ->
-            val rowLineField = match.originalMethod.dataClassToStringField(ROW_LINE_MARKER)
+            val rowLineField = match.originalMethod.dataClassToStringField(ROW_LINE_MARKER) { resolveMethod(it) }
                 ?.takeIf { it.type == INTEGER }
                 ?: return@let null
             Fingerprint(
