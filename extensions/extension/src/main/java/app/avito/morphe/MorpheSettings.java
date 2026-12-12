@@ -439,6 +439,44 @@ public final class MorpheSettings {
     }
 
     /**
+     * Called right after super.onCreate() in the Beduin v2 onboarding and
+     * bottom-sheet activities. When the activity was opened for a server-driven
+     * onboarding page (the push-notification opt-in and similar launch sheets)
+     * and launch drawers are hidden, finishes it and returns a non-null saved
+     * state so the base class skips showing its sheet. Other Beduin pages and
+     * errors pass the original state through.
+     */
+    public static android.os.Bundle onboardingActivityState(
+            android.app.Activity activity, android.os.Bundle savedState) {
+        try {
+            if (activity == null
+                    || !isEnabled("avito_hide_launch_drawers", true)
+                    || !isOnboardingPage(activity)) {
+                return savedState;
+            }
+            activity.finish();
+            activity.overridePendingTransition(0, 0);
+            return savedState != null ? savedState : new android.os.Bundle();
+        } catch (Throwable ignored) {
+            return savedState;
+        }
+    }
+
+    private static boolean isOnboardingPage(android.app.Activity activity) {
+        if (activity.getClass().getName().endsWith(".BeduinV2OnboardingActivity")) {
+            return true;
+        }
+        android.content.Intent intent = activity.getIntent();
+        if (intent == null) {
+            return false;
+        }
+        String pagePath = intent.getStringExtra("pagePath");
+        String screenName = intent.getStringExtra("screenName");
+        return (pagePath != null && pagePath.contains("onboarding/beduin"))
+                || (screenName != null && screenName.startsWith("OnboardingRequest"));
+    }
+
+    /**
      * Removes reserved adverts from a SERP model or adapter-item list. Avito
      * exposes the reservation state as a nullable Boolean getReserved() on both
      * SerpAdvert and SerpConstructorAdvertItem, so the same fail-open filter can

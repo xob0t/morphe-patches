@@ -722,6 +722,47 @@ val uiTweaksPatch = bytecodePatch(
             println("UI tweaks: gated onboarding launch drawers (${returnIndices.size} returns).")
         }
 
+        // --- Hide server-driven Beduin onboarding sheets on launch --------------
+        // Newer launch sheets (the push-notification opt-in on 239.1) are Beduin
+        // pages from /api/1/onboarding/beduin, opened in BeduinV2OnboardingActivity
+        // or the generic BeduinV2BottomSheetActivity. Their obfuscated base classes
+        // show the sheet in onCreate only when the saved state is null, so right
+        // after super.onCreate() the saved state is routed through
+        // onboardingActivityState(): for onboarding pages it finishes the activity
+        // and returns a non-null Bundle. Same toggle as the drawers above.
+        var onboardingActivityHooks = 0
+        val onboardingActivityBases = listOf(
+            "Lcom/avito/android/beduin/v2/onboarding/impl/BeduinV2OnboardingActivity;",
+            "Lcom/avito/android/beduin/v2/page/impl/BeduinV2BottomSheetActivity;",
+        ).mapNotNull { activity -> classDefByOrNull(activity)?.superclass }.toSet()
+        onboardingActivityBases.forEach { baseType ->
+            val onCreate = mutableClassDefByOrNull(baseType)?.methods?.firstOrNull { method ->
+                method.name == "onCreate" &&
+                    method.returnType == "V" &&
+                    method.parameterTypes.map { it.toString() } == listOf("Landroid/os/Bundle;") &&
+                    method.implementation != null
+            } ?: return@forEach
+            val superCall = onCreate.instructionsOrNull?.indexOfFirst { instruction ->
+                (instruction.opcode == Opcode.INVOKE_SUPER || instruction.opcode == Opcode.INVOKE_SUPER_RANGE) &&
+                    instruction.methodReferenceOrNull()?.name == "onCreate"
+            } ?: -1
+            if (superCall < 0) return@forEach
+            onCreate.addInstructions(
+                superCall + 1,
+                """
+                    invoke-static/range {p0 .. p1}, $MORPHE_SETTINGS_CLASS->onboardingActivityState(Landroid/app/Activity;Landroid/os/Bundle;)Landroid/os/Bundle;
+                    move-result-object p1
+                """,
+            )
+            onboardingActivityHooks++
+        }
+        if (onboardingActivityHooks != 2) {
+            throw PatchException(
+                "UI tweaks: expected 2 Beduin onboarding activity bases, hooked $onboardingActivityHooks",
+            )
+        }
+        println("UI tweaks: gated Beduin onboarding sheets in $onboardingActivityHooks activity base(s).")
+
         // --- Hide offer-page blocks by nulling their AdvertDetails source -------
         // Each of these blocks reads a single nullable AdvertDetails getter; routing
         // that getter's return through a null-gate makes every consumer natively
