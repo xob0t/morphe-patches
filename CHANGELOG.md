@@ -1,3 +1,18 @@
+## [1.15.0](https://github.com/xob0t/morphe-patches/compare/v1.14.26...v1.15.0) (2026-12-12)
+
+### 🐛 Bug Fixes
+
+* **avito:** resolve ProfileTabContent items through outlined toString helpers ([#200](https://github.com/xob0t/morphe-patches/issues/200)) ([4eacc29](https://github.com/xob0t/morphe-patches/commit/4eacc29be053efa4ef2f6599baad765d3ae0c3cc))
+
+### ✨ New Features
+
+* **avito:** hide Beduin onboarding sheets on launch ([#203](https://github.com/xob0t/morphe-patches/issues/203)) ([c8fdab7](https://github.com/xob0t/morphe-patches/commit/c8fdab770b5a23b0e391186b4ab3b4ae60383e86))
+* **avito:** hide the installments anchor chip on offer pages ([#206](https://github.com/xob0t/morphe-patches/issues/206)) ([a1c7bd4](https://github.com/xob0t/morphe-patches/commit/a1c7bd4e28a63e24a633b892e7315a85d10fc280))
+* **avito:** hide the prize-portal coin chip in the toolbars ([#204](https://github.com/xob0t/morphe-patches/issues/204)) ([c48c6a5](https://github.com/xob0t/morphe-patches/commit/c48c6a53c18af124746d051d09e10952dfbd3942))
+* **avito:** hide the profile promo carousel ([#201](https://github.com/xob0t/morphe-patches/issues/201)) ([7029f64](https://github.com/xob0t/morphe-patches/commit/7029f64a993dfcf99e5df960fcec2b6e2685d12a))
+* **avito:** optional toggle to hide the profile charity section ([#202](https://github.com/xob0t/morphe-patches/issues/202)) ([0a6feb8](https://github.com/xob0t/morphe-patches/commit/0a6feb8cd79c00a5aea3077106e0f10c1edd3e03))
+* **avito:** remove sponsored sales banners on offer pages ([#205](https://github.com/xob0t/morphe-patches/issues/205)) ([2591bb6](https://github.com/xob0t/morphe-patches/commit/2591bb66f74a92c386afbfbd1dea9741fe473aba))
+
 ## [1.15.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.15.0-dev.1...v1.15.0-dev.2) (2026-12-12)
 
 ### ✨ New Features
