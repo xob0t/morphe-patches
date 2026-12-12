@@ -209,6 +209,16 @@ public final class MorpheSettings {
     }
 
     /**
+     * Gate for the prize-portal coin balance chip in the search and favorites
+     * toolbars (TicketNavbarEntryComposeView.setHostVisible). The view starts
+     * GONE and only shows once its host reports visible, so passing false keeps
+     * it hidden while the raffle toggle is on.
+     */
+    public static boolean ticketNavbarEntryVisible(boolean visible) {
+        return visible && !isEnabled("avito_hide_profile_raffle", true);
+    }
+
+    /**
      * Gate for the "hide ask-seller (Спросите у продавца / icebreakers)" tweak,
      * injected at the return of {@code AdvertDetails.getIcebreakers()} — the single
      * source the block reads. Returns {@code null} (already a valid value for offers
