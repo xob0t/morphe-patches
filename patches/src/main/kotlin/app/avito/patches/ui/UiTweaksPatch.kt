@@ -42,6 +42,8 @@ private const val USER_PROFILE_RESULT = "Lcom/avito/android/remote/model/user_pr
 private const val SERP_ADVERT = "Lcom/avito/android/remote/model/SerpAdvert;"
 private const val FAVORITE_ITEMS_WIDGETS = "Lcom/avito/android/remote/model/FavoriteItemsWidgets;"
 private const val REWARDS_INCUT = "Lcom/avito/android/remote/model/RewardsIncut;"
+private const val TICKET_NAVBAR_ENTRY_VIEW =
+    "Lcom/avito/android/ticket_view/navbar/compose/TicketNavbarEntryComposeView;"
 private const val SERP_CONSTRUCTOR_ADVERT_ITEM =
     "Lcom/avito/android/serp/adapter/constructor/SerpConstructorAdvertItem;"
 private const val BOXED_BOOLEAN = "Ljava/lang/Boolean;"
@@ -608,7 +610,7 @@ val uiTweaksPatch = bytecodePatch(
         MorpheSettingsRegistry.addSwitch(
             key = "avito_hide_profile_raffle",
             title = "Скрыть «Портал призов»",
-            summary = "Убрать розыгрыш призов из профиля, избранного и объявлений",
+            summary = "Убрать розыгрыш призов и счётчик монеток из профиля, поиска, избранного и объявлений",
             default = true,
             section = MorpheSettingsRegistry.Section.PROMO,
             order = 20,
@@ -703,6 +705,29 @@ val uiTweaksPatch = bytecodePatch(
         }
         gateRewardsIncutGetter(FAVORITE_ITEMS_WIDGETS, "FavoriteItemsWidgets", REWARDS_INCUT, required = true)
         gateRewardsIncutGetter(ADVERT_DETAILS, "AdvertDetails", null, required = false)
+
+        // --- Hide the prize-portal coin chip in the toolbars --------------------
+        // The coin balance chip ("410") next to the search bar (and on Favorites) is
+        // TicketNavbarEntryComposeView. It starts GONE and becomes visible only
+        // after setHostVisible(true), so filter that argument under the raffle
+        // toggle. The class name is kept because the view is referenced by name.
+        val ticketHostVisible = mutableClassDefByOrNull(TICKET_NAVBAR_ENTRY_VIEW)
+            ?.methods
+            ?.firstOrNull { method ->
+                method.name == "setHostVisible" &&
+                    method.returnType == "V" &&
+                    method.parameterTypes.map { it.toString() } == listOf("Z") &&
+                    method.implementation != null
+            }
+            ?: throw PatchException("UI tweaks: TicketNavbarEntryComposeView.setHostVisible not found")
+        ticketHostVisible.addInstructions(
+            0,
+            """
+                invoke-static/range {p1 .. p1}, $MORPHE_SETTINGS_CLASS->ticketNavbarEntryVisible(Z)Z
+                move-result p1
+            """,
+        )
+        println("UI tweaks: gated the prize-portal toolbar coin chip.")
 
         // --- Hide the referral-program entry point on the profile page ----------
         // The server sends referrals as a dedicated ReferralEntryPoint model in
