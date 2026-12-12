@@ -207,6 +207,7 @@ private fun ClassDef.hasPublicReservedGetter() = methods.any { method ->
  *    and the header rewards banner).
  *  - **Hide the referral-program entry point** on the profile page.
  *  - **Hide the Avito Pro entry point** on the profile page.
+ *  - **Hide the discounts-and-offers promo carousel** on the profile page.
  *  - **Hide profile sections** "Может быть интересно", "Инструменты", "Сервисы"
  *    and "Работа и подработка" (each off by default).
  *
@@ -219,7 +220,8 @@ val uiTweaksPatch = bytecodePatch(
     description = "Optional interface tweaks, each toggleable in Настройки Morphe: single-row home " +
         "categories, hide the \"Подписки\" tab in Избранное, hide installments (Рассрочка) and the " +
         "\"Спросите у продавца\" block on offers, expand descriptions by default (no \"Читать далее\"), " +
-        "hide reserved offers and offer recommendations, hide profile raffle, referral and Avito Pro promos, " +
+        "hide reserved offers and offer recommendations, hide profile raffle, referral, Avito Pro and " +
+        "offers-carousel promos, " +
         "optionally hide profile sections (recommendations, tools, services, jobs), " +
         "and hide the Avi assistant tab in the bottom navigation.",
     default = true,
@@ -551,6 +553,18 @@ val uiTweaksPatch = bytecodePatch(
             default = true,
             section = MorpheSettingsRegistry.Section.PROMO,
             order = 40,
+        )
+        // 239.1 added a "discountsAndOffers" profile widget: a promo carousel of
+        // offer cards loaded separately from get_profile_promo_carousel. The
+        // ProfileTabContent filter above drops the widget, so no carousel block
+        // is built. Older builds have no such widget and the toggle is a no-op.
+        MorpheSettingsRegistry.addSwitch(
+            key = "avito_hide_profile_promo_carousel",
+            title = "Скрыть карусель скидок и предложений",
+            summary = "Убрать промо-карусель с предложениями со страницы профиля",
+            default = true,
+            section = MorpheSettingsRegistry.Section.PROMO,
+            order = 50,
         )
         listOf(
             Triple("avito_hide_profile_recommendations", "Скрыть «Может быть интересно»", "Убрать подборку объявлений"),

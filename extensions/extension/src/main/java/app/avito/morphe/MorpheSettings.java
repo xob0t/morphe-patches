@@ -240,9 +240,11 @@ public final class MorpheSettings {
      * Removes promo sections from the Profile Pro widget list before it is
      * converted into screen items, so each section's heading and rows go away
      * together: the standalone "Портал призов" rewards banner and any group or
-     * widget group carrying the prize portal or the "Авито Pro" promo. Widgets
-     * are recognised by their data-class toString(), which keeps the source
-     * names through obfuscation. Returns the input or a filtered ArrayList.
+     * widget group carrying the prize portal or the "Авито Pro" promo, and the
+     * discounts-and-offers promo carousel (239.1+), whose widget only holds an
+     * analytics type and makes the screen fetch the carousel cards itself.
+     * Widgets are recognised by their data-class toString(), which keeps the
+     * source names through obfuscation. Returns the input or a filtered ArrayList.
      */
     public static java.util.List<?> withoutProfilePromoSections(java.util.List<?> widgets) {
         if (widgets == null || widgets.isEmpty()) {
@@ -251,7 +253,8 @@ public final class MorpheSettings {
         try {
             boolean hideRaffle = isEnabled("avito_hide_profile_raffle", true);
             boolean hideAvitoPro = isEnabled("avito_hide_profile_avito_pro", true);
-            if (!hideRaffle && !hideAvitoPro) {
+            boolean hidePromoCarousel = isEnabled("avito_hide_profile_promo_carousel", true);
+            if (!hideRaffle && !hideAvitoPro && !hidePromoCarousel) {
                 return widgets;
             }
             java.util.ArrayList<Object> kept = new java.util.ArrayList<>(widgets.size());
@@ -259,6 +262,7 @@ public final class MorpheSettings {
                 String text = String.valueOf(widget);
                 boolean group = text.startsWith("Group(") || text.startsWith("WidgetsGroup(");
                 boolean hidden = (hideRaffle && text.startsWith("RewardsEntryPoint("))
+                        || (hidePromoCarousel && text.startsWith("DiscountsAndOffers("))
                         || (group && hideRaffle && text.contains("Портал призов"))
                         || (group && hideAvitoPro && text.contains("Авито Pro"));
                 if (!hidden) {
