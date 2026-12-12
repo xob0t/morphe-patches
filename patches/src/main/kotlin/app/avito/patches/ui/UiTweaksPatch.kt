@@ -26,6 +26,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
 private const val NAVIGATION_TAB = "Lcom/avito/android/bottom_navigation/NavigationTab;"
 private const val BOTTOM_NAVIGATION_SPACE = "Lcom/avito/android/bottom_navigation/space/BottomNavigationSpace;"
@@ -41,6 +42,8 @@ private const val USER_PROFILE_RESULT = "Lcom/avito/android/remote/model/user_pr
 private const val SERP_ADVERT = "Lcom/avito/android/remote/model/SerpAdvert;"
 private const val FAVORITE_ITEMS_WIDGETS = "Lcom/avito/android/remote/model/FavoriteItemsWidgets;"
 private const val REWARDS_INCUT = "Lcom/avito/android/remote/model/RewardsIncut;"
+private const val TICKET_NAVBAR_ENTRY_VIEW =
+    "Lcom/avito/android/ticket_view/navbar/compose/TicketNavbarEntryComposeView;"
 private const val SERP_CONSTRUCTOR_ADVERT_ITEM =
     "Lcom/avito/android/serp/adapter/constructor/SerpConstructorAdvertItem;"
 private const val BOXED_BOOLEAN = "Ljava/lang/Boolean;"
@@ -64,6 +67,39 @@ private fun Instruction.argumentRegisters(): List<Int> = when (this) {
     else -> emptyList()
 }
 
+private const val STRING_BUILDER = "Ljava/lang/StringBuilder;"
+
+/**
+ * Reads an R8-outlined `toString` helper: a static method whose body only builds
+ * a StringBuilder from its own parameters. Returns the parameter indexes in the
+ * order they are appended (a `StringBuilder(String)` constructor argument counts
+ * as the first append), or null when it calls anything but StringBuilder, so callers
+ * fall back to argument order. Wide parameters are rejected because the
+ * caller's register list would no longer line up with parameter indexes.
+ */
+private fun Method.outlinedAppendOrder(): List<Int>? {
+    if (!AccessFlags.STATIC.isSet(accessFlags)) return null
+    val parameters = parameterTypes.map { it.toString() }
+    if (parameters.any { it == "J" || it == "D" }) return null
+    val implementation = implementation ?: return null
+    val firstParameter = implementation.registerCount - parameters.size
+    val order = mutableListOf<Int>()
+    for (instruction in implementation.instructions) {
+        val reference = instruction.methodReferenceOrNull() ?: continue
+        if (reference.definingClass != STRING_BUILDER) return null
+        val appendedRegister = when (reference.name) {
+            "append" -> instruction.argumentRegisters().getOrNull(1)
+            "<init>" -> instruction.argumentRegisters().getOrNull(1)
+            "toString" -> null
+            else -> return null
+        } ?: continue
+        val index = appendedRegister - firstParameter
+        // Constants the helper loads itself (a closing ")") are not arguments.
+        if (index in parameters.indices && index !in order) order += index
+    }
+    return order.takeIf { it.isNotEmpty() }
+}
+
 /**
  * Resolves the field a Kotlin data-class `toString()` prints right after [label].
  *
@@ -71,15 +107,23 @@ private fun Instruction.argumentRegisters(): List<Int> = when (this) {
  * R8 outlines append runs into helpers and loads their arguments in register-
  * allocation order: on 234.0 the rubricator item loads `", title="` before
  * `"…(stringId="`, and both `", rowLine="` and `", rowSpan="` before the textIcon
- * and rowLine reads. The order values are *passed* (to `append` or an outlined
- * helper) is still print order, so each label and field read is recorded when an
- * invoke consumes its register, then the n-th label is paired with the n-th field.
+ * and rowLine reads. Each label and field read is recorded when an invoke consumes
+ * its register, then the n-th label is paired with the n-th field.
+ *
+ * Plain `append` calls consume values in print order. Outlined helpers need not:
+ * on 239.1 ProfileTabContent passes `(hideNotifications, ", hideNotifications=",
+ * ", uxFeedbackDeepLinks=", sb, items)` to a helper that appends `items` first.
+ * So when [resolve] finds the helper's code, its arguments are consumed in the
+ * order the helper appends them (see [outlinedAppendOrder]).
  *
  * Returns null unless the method looks like a plain data-class `toString`: the
  * first label opens with `ClassName(`, label and field counts agree, and [label]
  * occurs exactly once.
  */
-private fun Method.dataClassToStringField(label: String): FieldReference? {
+private fun Method.dataClassToStringField(
+    label: String,
+    resolve: (MethodReference) -> Method?,
+): FieldReference? {
     val owner = definingClass
     val pending = mutableMapOf<Int, Any>()
     val labels = mutableListOf<String>()
@@ -94,10 +138,19 @@ private fun Method.dataClassToStringField(label: String): FieldReference? {
             }
             field != null && instruction.opcode in INSTANCE_FIELD_READS && field.definingClass == owner ->
                 pending[(instruction as TwoRegisterInstruction).registerA] = field
-            else -> instruction.argumentRegisters().forEach { register ->
-                when (val value = pending.remove(register)) {
-                    is String -> labels += value
-                    is FieldReference -> if (value !in fields) fields += value
+            else -> {
+                val arguments = instruction.argumentRegisters()
+                val appended = instruction.methodReferenceOrNull()
+                    ?.takeIf { it.definingClass != "Ljava/lang/StringBuilder;" }
+                    ?.let(resolve)
+                    ?.outlinedAppendOrder()
+                    ?.mapNotNull { arguments.getOrNull(it) }
+                    .orEmpty()
+                (appended + (arguments - appended.toSet())).forEach { register ->
+                    when (val value = pending.remove(register)) {
+                        is String -> labels += value
+                        is FieldReference -> if (value !in fields) fields += value
+                    }
                 }
             }
         }
@@ -114,6 +167,15 @@ private fun Method.dataClassToStringField(label: String): FieldReference? {
  * `ClassName(` prefix of its `toString()`; the field is the one printed after
  * `, items=`. Returns the number of hooked stores.
  */
+private val ITEM_LIST_TYPES = setOf("Ljava/util/List;", "Ljava/util/ArrayList;")
+
+private fun BytecodePatchContext.resolveMethod(reference: MethodReference): Method? =
+    classDefByOrNull(reference.definingClass)?.methods?.firstOrNull { method ->
+        method.name == reference.name &&
+            method.returnType == reference.returnType &&
+            method.parameterTypes.map { it.toString() } == reference.parameterTypes.map { it.toString() }
+    }
+
 private fun BytecodePatchContext.filterDataClassItems(
     sourceFile: String,
     className: String,
@@ -129,7 +191,14 @@ private fun BytecodePatchContext.filterDataClassItems(
             instruction.stringReferenceOrNull()?.startsWith("$className(") == true
         } == true
         if (!namesClass) return@classDefForEach
-        val itemsField = toString.dataClassToStringField(", items=") ?: return@classDefForEach
+        val itemsField = toString.dataClassToStringField(", items=") { resolveMethod(it) }
+            ?: return@classDefForEach
+        // The filters take and return a List. Anything else means the label was
+        // paired with the wrong field, so hook nothing and let the caller fail.
+        if (itemsField.type !in ITEM_LIST_TYPES) {
+            println("UI tweaks: $className items resolved to non-list ${itemsField.name}:${itemsField.type}")
+            return@classDefForEach
+        }
         val cast = if (itemsField.type == "Ljava/util/List;") null else itemsField.type
         mutableClassDefBy(classDef).methods.filter { it.name == "<init>" }.forEach { constructor ->
             val storeIndices = constructor.instructionsOrNull?.toList().orEmpty()
@@ -207,8 +276,9 @@ private fun ClassDef.hasPublicReservedGetter() = methods.any { method ->
  *    and the header rewards banner).
  *  - **Hide the referral-program entry point** on the profile page.
  *  - **Hide the Avito Pro entry point** on the profile page.
- *  - **Hide profile sections** "Может быть интересно", "Инструменты", "Сервисы"
- *    and "Работа и подработка" (each off by default).
+ *  - **Hide the discounts-and-offers promo carousel** on the profile page.
+ *  - **Hide profile sections** "Может быть интересно", "Инструменты", "Сервисы",
+ *    "Работа и подработка" and "Благотворительность" (each off by default).
  *
  * Every advertised tweak is required on the supported app target. A missing hook
  * aborts patching so an incomplete build cannot be published.
@@ -219,8 +289,9 @@ val uiTweaksPatch = bytecodePatch(
     description = "Optional interface tweaks, each toggleable in Настройки Morphe: single-row home " +
         "categories, hide the \"Подписки\" tab in Избранное, hide installments (Рассрочка) and the " +
         "\"Спросите у продавца\" block on offers, expand descriptions by default (no \"Читать далее\"), " +
-        "hide reserved offers and offer recommendations, hide profile raffle, referral and Avito Pro promos, " +
-        "optionally hide profile sections (recommendations, tools, services, jobs), " +
+        "hide reserved offers and offer recommendations, hide profile raffle, referral, Avito Pro and " +
+        "offers-carousel promos, " +
+        "optionally hide profile sections (recommendations, tools, services, jobs, charity), " +
         "and hide the Avi assistant tab in the bottom navigation.",
     default = true,
 ) {
@@ -236,7 +307,7 @@ val uiTweaksPatch = bytecodePatch(
         // neighbouring textIcon Integer is a drawable id, and hooking its getter
         // instead feeds resource id 1 to the tile binder and crashes the home screen.
         val getRowLine = VisualRubricatorElementFingerprint.matchOrNull()?.let { match ->
-            val rowLineField = match.originalMethod.dataClassToStringField(ROW_LINE_MARKER)
+            val rowLineField = match.originalMethod.dataClassToStringField(ROW_LINE_MARKER) { resolveMethod(it) }
                 ?.takeIf { it.type == INTEGER }
                 ?: return@let null
             Fingerprint(
@@ -539,7 +610,7 @@ val uiTweaksPatch = bytecodePatch(
         MorpheSettingsRegistry.addSwitch(
             key = "avito_hide_profile_raffle",
             title = "Скрыть «Портал призов»",
-            summary = "Убрать розыгрыш призов из профиля, избранного и объявлений",
+            summary = "Убрать розыгрыш призов и счётчик монеток из профиля, поиска, избранного и объявлений",
             default = true,
             section = MorpheSettingsRegistry.Section.PROMO,
             order = 20,
@@ -552,11 +623,24 @@ val uiTweaksPatch = bytecodePatch(
             section = MorpheSettingsRegistry.Section.PROMO,
             order = 40,
         )
+        // 239.1 added a "discountsAndOffers" profile widget: a promo carousel of
+        // offer cards loaded separately from get_profile_promo_carousel. The
+        // ProfileTabContent filter above drops the widget, so no carousel block
+        // is built. Older builds have no such widget and the toggle is a no-op.
+        MorpheSettingsRegistry.addSwitch(
+            key = "avito_hide_profile_promo_carousel",
+            title = "Скрыть карусель скидок и предложений",
+            summary = "Убрать промо-карусель с предложениями со страницы профиля",
+            default = true,
+            section = MorpheSettingsRegistry.Section.PROMO,
+            order = 50,
+        )
         listOf(
             Triple("avito_hide_profile_recommendations", "Скрыть «Может быть интересно»", "Убрать подборку объявлений"),
             Triple("avito_hide_profile_tools", "Скрыть «Инструменты»", "Убрать блок инструментов продавца"),
             Triple("avito_hide_profile_services", "Скрыть «Сервисы»", "Убрать плитки сервисов Авито"),
             Triple("avito_hide_profile_jobs", "Скрыть «Работа и подработка»", "Убрать блок поиска работы"),
+            Triple("avito_hide_profile_charity", "Скрыть «Благотворительность»", "Убрать блок «#яПомогаю» и добрых подписок"),
         ).forEachIndexed { index, (key, title, summary) ->
             MorpheSettingsRegistry.addSwitch(
                 key = key,
@@ -622,6 +706,29 @@ val uiTweaksPatch = bytecodePatch(
         }
         gateRewardsIncutGetter(FAVORITE_ITEMS_WIDGETS, "FavoriteItemsWidgets", REWARDS_INCUT, required = true)
         gateRewardsIncutGetter(ADVERT_DETAILS, "AdvertDetails", null, required = false)
+
+        // --- Hide the prize-portal coin chip in the toolbars --------------------
+        // The coin balance chip ("410") next to the search bar (and on Favorites) is
+        // TicketNavbarEntryComposeView. It starts GONE and becomes visible only
+        // after setHostVisible(true), so filter that argument under the raffle
+        // toggle. The class name is kept because the view is referenced by name.
+        val ticketHostVisible = mutableClassDefByOrNull(TICKET_NAVBAR_ENTRY_VIEW)
+            ?.methods
+            ?.firstOrNull { method ->
+                method.name == "setHostVisible" &&
+                    method.returnType == "V" &&
+                    method.parameterTypes.map { it.toString() } == listOf("Z") &&
+                    method.implementation != null
+            }
+            ?: throw PatchException("UI tweaks: TicketNavbarEntryComposeView.setHostVisible not found")
+        ticketHostVisible.addInstructions(
+            0,
+            """
+                invoke-static/range {p1 .. p1}, $MORPHE_SETTINGS_CLASS->ticketNavbarEntryVisible(Z)Z
+                move-result p1
+            """,
+        )
+        println("UI tweaks: gated the prize-portal toolbar coin chip.")
 
         // --- Hide the referral-program entry point on the profile page ----------
         // The server sends referrals as a dedicated ReferralEntryPoint model in
@@ -721,6 +828,47 @@ val uiTweaksPatch = bytecodePatch(
             )
             println("UI tweaks: gated onboarding launch drawers (${returnIndices.size} returns).")
         }
+
+        // --- Hide server-driven Beduin onboarding sheets on launch --------------
+        // Newer launch sheets (the push-notification opt-in on 239.1) are Beduin
+        // pages from /api/1/onboarding/beduin, opened in BeduinV2OnboardingActivity
+        // or the generic BeduinV2BottomSheetActivity. Their obfuscated base classes
+        // show the sheet in onCreate only when the saved state is null, so right
+        // after super.onCreate() the saved state is routed through
+        // onboardingActivityState(): for onboarding pages it finishes the activity
+        // and returns a non-null Bundle. Same toggle as the drawers above.
+        var onboardingActivityHooks = 0
+        val onboardingActivityBases = listOf(
+            "Lcom/avito/android/beduin/v2/onboarding/impl/BeduinV2OnboardingActivity;",
+            "Lcom/avito/android/beduin/v2/page/impl/BeduinV2BottomSheetActivity;",
+        ).mapNotNull { activity -> classDefByOrNull(activity)?.superclass }.toSet()
+        onboardingActivityBases.forEach { baseType ->
+            val onCreate = mutableClassDefByOrNull(baseType)?.methods?.firstOrNull { method ->
+                method.name == "onCreate" &&
+                    method.returnType == "V" &&
+                    method.parameterTypes.map { it.toString() } == listOf("Landroid/os/Bundle;") &&
+                    method.implementation != null
+            } ?: return@forEach
+            val superCall = onCreate.instructionsOrNull?.indexOfFirst { instruction ->
+                (instruction.opcode == Opcode.INVOKE_SUPER || instruction.opcode == Opcode.INVOKE_SUPER_RANGE) &&
+                    instruction.methodReferenceOrNull()?.name == "onCreate"
+            } ?: -1
+            if (superCall < 0) return@forEach
+            onCreate.addInstructions(
+                superCall + 1,
+                """
+                    invoke-static/range {p0 .. p1}, $MORPHE_SETTINGS_CLASS->onboardingActivityState(Landroid/app/Activity;Landroid/os/Bundle;)Landroid/os/Bundle;
+                    move-result-object p1
+                """,
+            )
+            onboardingActivityHooks++
+        }
+        if (onboardingActivityHooks != 2) {
+            throw PatchException(
+                "UI tweaks: expected 2 Beduin onboarding activity bases, hooked $onboardingActivityHooks",
+            )
+        }
+        println("UI tweaks: gated Beduin onboarding sheets in $onboardingActivityHooks activity base(s).")
 
         // --- Hide offer-page blocks by nulling their AdvertDetails source -------
         // Each of these blocks reads a single nullable AdvertDetails getter; routing
@@ -825,6 +973,47 @@ val uiTweaksPatch = bytecodePatch(
             )
         }
         println("UI tweaks: gated AdvertBadgeBar.getBadges installment badges (${badgesReturns.size} returns).")
+
+        // The anchor chip row under the price ("Постоплата", "Рассрочка", …) is
+        // AdvertDetails.anchorTrustFactors (obfuscated model, so it is reached
+        // through the getter's return type). Drop the installments chip from its
+        // getItems() under the same toggle.
+        val anchorsType = advertDetailsClass?.methods
+            ?.firstOrNull { it.name == "getAnchorTrustFactors" && it.parameterTypes.isEmpty() }
+            ?.returnType
+            ?: throw PatchException("UI tweaks: AdvertDetails.getAnchorTrustFactors not found")
+        val anchorItemsGetter = mutableClassDefByOrNull(anchorsType)
+            ?.methods
+            ?.firstOrNull { method ->
+                method.name == "getItems" &&
+                    method.parameterTypes.isEmpty() &&
+                    method.returnType == "Ljava/util/List;" &&
+                    method.implementation != null
+            }
+            ?: throw PatchException("UI tweaks: anchor trust factors getItems not found in $anchorsType")
+        val anchorReturns = anchorItemsGetter.instructionsOrNull
+            ?.toList().orEmpty()
+            .mapIndexedNotNull { index, instruction ->
+                if (instruction.opcode == Opcode.RETURN_OBJECT) {
+                    index to (instruction as OneRegisterInstruction).registerA
+                } else {
+                    null
+                }
+            }
+            .reversed()
+        if (anchorReturns.isEmpty()) {
+            throw PatchException("UI tweaks: anchor trust factors getItems has no object return")
+        }
+        anchorReturns.forEach { (returnIndex, register) ->
+            anchorItemsGetter.addInstructions(
+                returnIndex,
+                """
+                    invoke-static/range {v$register .. v$register}, $MORPHE_SETTINGS_CLASS->withoutInstallmentAnchors(Ljava/util/List;)Ljava/util/List;
+                    move-result-object v$register
+                """,
+            )
+        }
+        println("UI tweaks: gated installment anchor chips in $anchorsType (${anchorReturns.size} returns).")
 
         // "Спросите у продавца" (icebreakers): the suggested-questions block.
         gateAdvertDetailsGetter(

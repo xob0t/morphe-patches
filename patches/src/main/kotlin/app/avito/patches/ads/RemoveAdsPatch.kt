@@ -16,6 +16,7 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import org.w3c.dom.Element
 
@@ -40,6 +41,7 @@ private val adMetaDataDefaults = mapOf(
     "google_analytics_adid_collection_enabled" to "false",
 )
 
+private const val ADVERT_DETAILS = "Lcom/avito/android/remote/model/AdvertDetails;"
 private const val NATIVE_VIDEO = "Lcom/avito/android/remote/model/NativeVideo;"
 private const val VIDEO = "Lcom/avito/android/remote/model/Video;"
 private const val AUTOTEKA_TEASER_RESULT = "Lcom/avito/android/remote/model/autotekateaser/AutotekaTeaserResult;"
@@ -373,9 +375,37 @@ val removeAdsPatch = bytecodePatch(
             """,
         )
 
+        // Offer pages: AdvertDetails.salesBanner (and its flexible-image variant)
+        // carries sponsored promos such as "Кешбэк от Альфа-Банка … Крутить
+        // барабан", labelled "Реклама". Both getters are nullable and the offer
+        // page skips the block on null, so return null before every return.
+        val advertDetails = mutableClassDefByOrNull(ADVERT_DETAILS)
+            ?: throw PatchException("Remove ads: AdvertDetails not found")
+        listOf("getSalesBanner", "getSalesBannerWithFlexibleImage").forEach { getterName ->
+            val getter = advertDetails.methods.firstOrNull { method ->
+                method.name == getterName &&
+                    method.parameterTypes.isEmpty() &&
+                    method.returnType.startsWith("L") &&
+                    method.implementation != null
+            } ?: throw PatchException("Remove ads: AdvertDetails.$getterName not found")
+            val returns = getter.instructionsOrNull?.toList().orEmpty()
+                .mapIndexedNotNull { index, instruction ->
+                    if (instruction.opcode == Opcode.RETURN_OBJECT) {
+                        index to (instruction as OneRegisterInstruction).registerA
+                    } else {
+                        null
+                    }
+                }
+                .reversed()
+            if (returns.isEmpty()) throw PatchException("Remove ads: AdvertDetails.$getterName has no object return")
+            returns.forEach { (index, register) ->
+                getter.addInstructions(index, "const/16 v$register, 0x0")
+            }
+        }
+
         println(
             "Remove ads: patched 7 banner surface(s), $galleryTeaserConvertersPatched gallery Beduin teaser " +
-                "converter(s) (all required).",
+                "converter(s) and the offer-page sales banners (all required).",
         )
     }
 }

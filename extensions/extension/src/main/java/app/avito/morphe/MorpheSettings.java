@@ -178,6 +178,33 @@ public final class MorpheSettings {
         }
     }
 
+    /**
+     * Drops the installments ("Рассрочка") chip from the offer page's anchor
+     * row (AdvertDetails.anchorTrustFactors items), which jumps to the credit
+     * block hidden by the same toggle. Anchors are data classes; their
+     * toString() carries the target blockIdentifier and the title text.
+     */
+    public static java.util.List<?> withoutInstallmentAnchors(java.util.List<?> anchors) {
+        if (anchors == null || anchors.isEmpty() || !isEnabled("avito_hide_installments", true)) {
+            return anchors;
+        }
+        try {
+            java.util.ArrayList<Object> kept = new java.util.ArrayList<>(anchors.size());
+            for (Object anchor : anchors) {
+                String text = String.valueOf(anchor).toLowerCase(java.util.Locale.ROOT);
+                boolean installment = text.contains("рассрочк")
+                        || text.contains("blockidentifier=credit")
+                        || text.contains("installment");
+                if (!installment) {
+                    kept.add(anchor);
+                }
+            }
+            return kept.size() == anchors.size() ? anchors : kept;
+        } catch (Throwable ignored) {
+            return anchors;
+        }
+    }
+
     private static boolean isInstallmentBadge(Object badge) {
         if (badge == null) {
             return false;
@@ -206,6 +233,16 @@ public final class MorpheSettings {
      *  offer pages, under the same toggle as the profile prize-portal surfaces. */
     public static Object rewardsIncutOrNull(Object rewardsIncut) {
         return isEnabled("avito_hide_profile_raffle", true) ? null : rewardsIncut;
+    }
+
+    /**
+     * Gate for the prize-portal coin balance chip in the search and favorites
+     * toolbars (TicketNavbarEntryComposeView.setHostVisible). The view starts
+     * GONE and only shows once its host reports visible, so passing false keeps
+     * it hidden while the raffle toggle is on.
+     */
+    public static boolean ticketNavbarEntryVisible(boolean visible) {
+        return visible && !isEnabled("avito_hide_profile_raffle", true);
     }
 
     /**
@@ -240,9 +277,11 @@ public final class MorpheSettings {
      * Removes promo sections from the Profile Pro widget list before it is
      * converted into screen items, so each section's heading and rows go away
      * together: the standalone "Портал призов" rewards banner and any group or
-     * widget group carrying the prize portal or the "Авито Pro" promo. Widgets
-     * are recognised by their data-class toString(), which keeps the source
-     * names through obfuscation. Returns the input or a filtered ArrayList.
+     * widget group carrying the prize portal or the "Авито Pro" promo, and the
+     * discounts-and-offers promo carousel (239.1+), whose widget only holds an
+     * analytics type and makes the screen fetch the carousel cards itself.
+     * Widgets are recognised by their data-class toString(), which keeps the
+     * source names through obfuscation. Returns the input or a filtered ArrayList.
      */
     public static java.util.List<?> withoutProfilePromoSections(java.util.List<?> widgets) {
         if (widgets == null || widgets.isEmpty()) {
@@ -251,7 +290,8 @@ public final class MorpheSettings {
         try {
             boolean hideRaffle = isEnabled("avito_hide_profile_raffle", true);
             boolean hideAvitoPro = isEnabled("avito_hide_profile_avito_pro", true);
-            if (!hideRaffle && !hideAvitoPro) {
+            boolean hidePromoCarousel = isEnabled("avito_hide_profile_promo_carousel", true);
+            if (!hideRaffle && !hideAvitoPro && !hidePromoCarousel) {
                 return widgets;
             }
             java.util.ArrayList<Object> kept = new java.util.ArrayList<>(widgets.size());
@@ -259,6 +299,7 @@ public final class MorpheSettings {
                 String text = String.valueOf(widget);
                 boolean group = text.startsWith("Group(") || text.startsWith("WidgetsGroup(");
                 boolean hidden = (hideRaffle && text.startsWith("RewardsEntryPoint("))
+                        || (hidePromoCarousel && text.startsWith("DiscountsAndOffers("))
                         || (group && hideRaffle && text.contains("Портал призов"))
                         || (group && hideAvitoPro && text.contains("Авито Pro"));
                 if (!hidden) {
@@ -378,7 +419,8 @@ public final class MorpheSettings {
             boolean hideTools = isEnabled("avito_hide_profile_tools", false);
             boolean hideServices = isEnabled("avito_hide_profile_services", false);
             boolean hideJobs = isEnabled("avito_hide_profile_jobs", false);
-            if (!hideRecommendations && !hideTools && !hideServices && !hideJobs) {
+            boolean hideCharity = isEnabled("avito_hide_profile_charity", false);
+            if (!hideRecommendations && !hideTools && !hideServices && !hideJobs && !hideCharity) {
                 return widgets;
             }
             java.util.ArrayList<Object> kept = new java.util.ArrayList<>(widgets.size());
@@ -388,7 +430,8 @@ public final class MorpheSettings {
                         || hasStringValue(widget, "Может быть интересно")))
                         || (hideTools && hasStringValue(widget, "Инструменты"))
                         || (hideServices && hasStringValue(widget, "Сервисы"))
-                        || (hideJobs && hasStringValue(widget, "Работа и подработка")));
+                        || (hideJobs && hasStringValue(widget, "Работа и подработка"))
+                        || (hideCharity && hasStringValue(widget, "Благотворительность")));
                 if (!hidden) {
                     kept.add(widget);
                 }
@@ -436,6 +479,44 @@ public final class MorpheSettings {
         } catch (Throwable ignored) {
         }
         return dialog;
+    }
+
+    /**
+     * Called right after super.onCreate() in the Beduin v2 onboarding and
+     * bottom-sheet activities. When the activity was opened for a server-driven
+     * onboarding page (the push-notification opt-in and similar launch sheets)
+     * and launch drawers are hidden, finishes it and returns a non-null saved
+     * state so the base class skips showing its sheet. Other Beduin pages and
+     * errors pass the original state through.
+     */
+    public static android.os.Bundle onboardingActivityState(
+            android.app.Activity activity, android.os.Bundle savedState) {
+        try {
+            if (activity == null
+                    || !isEnabled("avito_hide_launch_drawers", true)
+                    || !isOnboardingPage(activity)) {
+                return savedState;
+            }
+            activity.finish();
+            activity.overridePendingTransition(0, 0);
+            return savedState != null ? savedState : new android.os.Bundle();
+        } catch (Throwable ignored) {
+            return savedState;
+        }
+    }
+
+    private static boolean isOnboardingPage(android.app.Activity activity) {
+        if (activity.getClass().getName().endsWith(".BeduinV2OnboardingActivity")) {
+            return true;
+        }
+        android.content.Intent intent = activity.getIntent();
+        if (intent == null) {
+            return false;
+        }
+        String pagePath = intent.getStringExtra("pagePath");
+        String screenName = intent.getStringExtra("screenName");
+        return (pagePath != null && pagePath.contains("onboarding/beduin"))
+                || (screenName != null && screenName.startsWith("OnboardingRequest"));
     }
 
     /**
