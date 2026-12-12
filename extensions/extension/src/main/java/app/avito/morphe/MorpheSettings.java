@@ -419,7 +419,8 @@ public final class MorpheSettings {
             boolean hideTools = isEnabled("avito_hide_profile_tools", false);
             boolean hideServices = isEnabled("avito_hide_profile_services", false);
             boolean hideJobs = isEnabled("avito_hide_profile_jobs", false);
-            if (!hideRecommendations && !hideTools && !hideServices && !hideJobs) {
+            boolean hideCharity = isEnabled("avito_hide_profile_charity", false);
+            if (!hideRecommendations && !hideTools && !hideServices && !hideJobs && !hideCharity) {
                 return widgets;
             }
             java.util.ArrayList<Object> kept = new java.util.ArrayList<>(widgets.size());
@@ -429,7 +430,8 @@ public final class MorpheSettings {
                         || hasStringValue(widget, "Может быть интересно")))
                         || (hideTools && hasStringValue(widget, "Инструменты"))
                         || (hideServices && hasStringValue(widget, "Сервисы"))
-                        || (hideJobs && hasStringValue(widget, "Работа и подработка")));
+                        || (hideJobs && hasStringValue(widget, "Работа и подработка"))
+                        || (hideCharity && hasStringValue(widget, "Благотворительность")));
                 if (!hidden) {
                     kept.add(widget);
                 }
