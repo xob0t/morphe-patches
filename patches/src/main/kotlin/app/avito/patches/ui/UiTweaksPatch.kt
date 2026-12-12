@@ -973,6 +973,47 @@ val uiTweaksPatch = bytecodePatch(
         }
         println("UI tweaks: gated AdvertBadgeBar.getBadges installment badges (${badgesReturns.size} returns).")
 
+        // The anchor chip row under the price ("Постоплата", "Рассрочка", …) is
+        // AdvertDetails.anchorTrustFactors (obfuscated model, so it is reached
+        // through the getter's return type). Drop the installments chip from its
+        // getItems() under the same toggle.
+        val anchorsType = advertDetailsClass?.methods
+            ?.firstOrNull { it.name == "getAnchorTrustFactors" && it.parameterTypes.isEmpty() }
+            ?.returnType
+            ?: throw PatchException("UI tweaks: AdvertDetails.getAnchorTrustFactors not found")
+        val anchorItemsGetter = mutableClassDefByOrNull(anchorsType)
+            ?.methods
+            ?.firstOrNull { method ->
+                method.name == "getItems" &&
+                    method.parameterTypes.isEmpty() &&
+                    method.returnType == "Ljava/util/List;" &&
+                    method.implementation != null
+            }
+            ?: throw PatchException("UI tweaks: anchor trust factors getItems not found in $anchorsType")
+        val anchorReturns = anchorItemsGetter.instructionsOrNull
+            ?.toList().orEmpty()
+            .mapIndexedNotNull { index, instruction ->
+                if (instruction.opcode == Opcode.RETURN_OBJECT) {
+                    index to (instruction as OneRegisterInstruction).registerA
+                } else {
+                    null
+                }
+            }
+            .reversed()
+        if (anchorReturns.isEmpty()) {
+            throw PatchException("UI tweaks: anchor trust factors getItems has no object return")
+        }
+        anchorReturns.forEach { (returnIndex, register) ->
+            anchorItemsGetter.addInstructions(
+                returnIndex,
+                """
+                    invoke-static/range {v$register .. v$register}, $MORPHE_SETTINGS_CLASS->withoutInstallmentAnchors(Ljava/util/List;)Ljava/util/List;
+                    move-result-object v$register
+                """,
+            )
+        }
+        println("UI tweaks: gated installment anchor chips in $anchorsType (${anchorReturns.size} returns).")
+
         // "Спросите у продавца" (icebreakers): the suggested-questions block.
         gateAdvertDetailsGetter(
             getterName = "getIcebreakers",
