@@ -1,5 +1,5 @@
 {
-  "version": "1.15.1",
+  "version": "1.15.2",
   "patches": [
     {
       "name": "AMOLED dark theme",
@@ -1375,6 +1375,20 @@
           "appIconColor": "#A73AFD",
           "signatures": null,
           "targets": [
+            {
+              "version": "7.9.3001-rustore",
+              "versionCode": 61105,
+              "isExperimental": false,
+              "minSdk": 26,
+              "description": null
+            },
+            {
+              "version": "7.9.3001",
+              "versionCode": 10061105,
+              "isExperimental": false,
+              "minSdk": 26,
+              "description": null
+            },
             {
               "version": "7.9.2001-rustore",
               "versionCode": 61103,
