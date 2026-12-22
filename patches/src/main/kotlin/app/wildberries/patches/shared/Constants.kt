@@ -33,6 +33,11 @@ internal object Constants {
         appIconColor = 0xA73AFD,
         targets = listOf(
             AppTarget(
+                version = "7.9.4002-rustore",
+                versionCode = 61108,
+                minSdk = 26,
+            ),
+            AppTarget(
                 version = "7.9.3001-rustore",
                 versionCode = 61105,
                 minSdk = 26,
