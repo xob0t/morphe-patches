@@ -1,5 +1,5 @@
 {
-  "version": "1.15.3",
+  "version": "1.15.4",
   "patches": [
     {
       "name": "AMOLED dark theme",
@@ -1073,6 +1073,13 @@
           "appIconColor": "#005BFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "19.49.1",
+              "versionCode": 2740,
+              "isExperimental": false,
+              "minSdk": 26,
+              "description": null
+            },
             {
               "version": "19.48.1",
               "versionCode": 2738,
