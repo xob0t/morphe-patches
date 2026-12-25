@@ -10,7 +10,7 @@ Personal Morphe patches for Android apps.
 ## Patches
 
 <!-- PATCHES_START EXPANDED -->
-> **[v1.15.0-dev.2](https://github.com/xob0t/morphe-patches/releases/tag/v1.15.0-dev.2)**&nbsp;&nbsp;•&nbsp;&nbsp;`dev`&nbsp;&nbsp;•&nbsp;&nbsp;25 patches total
+> **[v1.15.5-dev.1](https://github.com/xob0t/morphe-patches/releases/tag/v1.15.5-dev.1)**&nbsp;&nbsp;•&nbsp;&nbsp;`dev`&nbsp;&nbsp;•&nbsp;&nbsp;25 patches total
 <details open>
 <summary>📦 Avito&nbsp;&nbsp;•&nbsp;&nbsp;8 patches</summary>
 <br>
@@ -55,8 +55,8 @@ Personal Morphe patches for Android apps.
 
 **🎯 Supported versions:**
 
-| 19.47.0 | 19.46.0 | 19.45.0 | 19.44.0 | 19.42.0 | 19.41.0 | 19.40.1 | 19.40.0 | 19.39.0 | 19.38.2 | 19.38.0 | 19.37.0 | 19.36.1 | 19.36.0 | 19.35.0 | 19.34.0 | 19.33.1 | 19.32.0 | 19.31.0 | 19.30.0 | 19.29.0 | 19.28.0 | 19.27.0 |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 19.49.1 | 19.48.1 | 19.47.0 | 19.46.0 | 19.45.0 | 19.44.0 | 19.42.0 | 19.41.0 | 19.40.1 | 19.40.0 | 19.39.0 | 19.38.2 | 19.38.0 | 19.37.0 | 19.36.1 | 19.36.0 | 19.35.0 | 19.34.0 | 19.33.1 | 19.32.0 | 19.31.0 | 19.30.0 | 19.29.0 | 19.28.0 | 19.27.0 |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 
 | 💊&nbsp;Patch | 📜&nbsp;Description | ⚙️&nbsp;Options |
 |----------|----------------|-----------|
@@ -70,12 +70,12 @@ Personal Morphe patches for Android apps.
 
 **🎯 Supported versions:**
 
-| 7.9.2001-rustore | 7.9.2001 | 7.9.1000-rustore | 7.9.1000 | 7.9.0000-rustore | 7.9.0000 | 7.8.9001-rustore | 7.8.9001 | 7.8.8001-rustore | 7.8.8001 | 7.8.6001-rustore | 7.8.6001 | 7.8.5002-rustore | 7.8.5002 | 7.8.4001-rustore | 7.8.4001 | 7.8.3002-rustore | 7.8.3002 | 7.8.2002-rustore | 7.8.2002 | 7.8.1002-rustore | 7.8.1002 | 7.8.0002-rustore | 7.8.0002 | 7.7.9003-rustore | 7.7.9003 | 7.7.8001-rustore | 7.7.8001 | 7.7.7001-rustore | 7.7.7001 | 7.7.6003-rustore | 7.7.6003 | 7.7.5003-rustore | 7.7.5003 | 7.7.4003-rustore | 7.7.4003 | 7.7.3001-rustore | 7.7.3001 | 7.7.2001-rustore | 7.7.2001 |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 7.9.4002-rustore | 7.9.4002 | 7.9.3001-rustore | 7.9.3001 | 7.9.2001-rustore | 7.9.2001 | 7.9.1000-rustore | 7.9.1000 | 7.9.0000-rustore | 7.9.0000 | 7.8.9001-rustore | 7.8.9001 | 7.8.8001-rustore | 7.8.8001 | 7.8.6001-rustore | 7.8.6001 | 7.8.5002-rustore | 7.8.5002 | 7.8.4001-rustore | 7.8.4001 | 7.8.3002-rustore | 7.8.3002 | 7.8.2002-rustore | 7.8.2002 | 7.8.1002-rustore | 7.8.1002 | 7.8.0002-rustore | 7.8.0002 | 7.7.9003-rustore | 7.7.9003 | 7.7.8001-rustore | 7.7.8001 | 7.7.7001-rustore | 7.7.7001 | 7.7.6003-rustore | 7.7.6003 | 7.7.5003-rustore | 7.7.5003 | 7.7.4003-rustore | 7.7.4003 | 7.7.3001-rustore | 7.7.3001 | 7.7.2001-rustore | 7.7.2001 |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 
 | 💊&nbsp;Patch | 📜&nbsp;Description | ⚙️&nbsp;Options |
 |----------|----------------|-----------|
-| [Remove Wildberries ads](#remove-wildberries-ads) | Removes Wildberries home banners, grid banners, profile banners, promo headers, product recommendations, and lottery popups. | • Hide recommendation grids |
+| [Remove Wildberries ads](#remove-wildberries-ads) | Removes Wildberries banners, WB Brands/Resale/Travel promos, raffle badges, promo headers, product recommendations, and lottery popups. | • Hide recommendation grids |
 
 </details>
 

@@ -1,3 +1,9 @@
+## [1.15.5-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.15.4...v1.15.5-dev.1) (2026-12-25)
+
+### 🐛 Bug Fixes
+
+* **wildberries:** remove raffle badges, Brands, Resale, and Travel promos ([#216](https://github.com/xob0t/morphe-patches/issues/216)) ([47474dd](https://github.com/xob0t/morphe-patches/commit/47474dda56a8090fc8e3af1553920439653df942))
+
 ## [1.15.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.15.0-dev.1...v1.15.0-dev.2) (2026-12-12)
 
 ### ✨ New Features

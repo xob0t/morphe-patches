@@ -1,5 +1,5 @@
 {
-  "version": "1.15.0-dev.2",
+  "version": "1.15.5-dev.1",
   "patches": [
     {
       "name": "AMOLED dark theme",
@@ -1074,6 +1074,20 @@
           "signatures": null,
           "targets": [
             {
+              "version": "19.49.1",
+              "versionCode": 2740,
+              "isExperimental": false,
+              "minSdk": 26,
+              "description": null
+            },
+            {
+              "version": "19.48.1",
+              "versionCode": 2738,
+              "isExperimental": false,
+              "minSdk": 26,
+              "description": null
+            },
+            {
               "version": "19.47.0",
               "versionCode": 2736,
               "isExperimental": false,
@@ -1356,7 +1370,7 @@
     },
     {
       "name": "Remove Wildberries ads",
-      "description": "Removes Wildberries home banners, grid banners, profile banners, promo headers, product recommendations, and lottery popups.",
+      "description": "Removes Wildberries banners, WB Brands/Resale/Travel promos, raffle badges, promo headers, product recommendations, and lottery popups.",
       "default": true,
       "dependencies": [],
       "compatiblePackages": [
@@ -1368,6 +1382,34 @@
           "appIconColor": "#A73AFD",
           "signatures": null,
           "targets": [
+            {
+              "version": "7.9.4002-rustore",
+              "versionCode": 61108,
+              "isExperimental": false,
+              "minSdk": 26,
+              "description": null
+            },
+            {
+              "version": "7.9.4002",
+              "versionCode": 10061108,
+              "isExperimental": false,
+              "minSdk": 26,
+              "description": null
+            },
+            {
+              "version": "7.9.3001-rustore",
+              "versionCode": 61105,
+              "isExperimental": false,
+              "minSdk": 26,
+              "description": null
+            },
+            {
+              "version": "7.9.3001",
+              "versionCode": 10061105,
+              "isExperimental": false,
+              "minSdk": 26,
+              "description": null
+            },
             {
               "version": "7.9.2001-rustore",
               "versionCode": 61103,
