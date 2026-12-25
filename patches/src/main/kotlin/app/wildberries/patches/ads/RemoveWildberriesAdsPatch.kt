@@ -3,6 +3,7 @@ package app.wildberries.patches.ads
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructionsOrNull
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.booleanOption
 import app.morphe.patcher.patch.bytecodePatch
@@ -11,6 +12,8 @@ import app.wildberries.patches.shared.Constants.COMPATIBILITY_WILDBERRIES
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
@@ -273,10 +276,86 @@ private fun String.isRaffleSharedComposableClass() = startsWith("Lru/wildberries
 private fun String.isRaffleItemComposableClass() = startsWith("Lru/wildberries/raffle/") &&
     endsWith("RaffleItemKt;")
 
+// Product card and cart show clickable "✦ РОЗЫГРЫШ" / "✦ Giveaway" badges that open
+// the promotional raffle sheet. Suppress both the data/feature gates and the Compose tag.
+private fun String.isProductLotteryDataUseCaseClass() =
+    this == "Lru/wildberries/productcard/domain/usecase/LotteryDataUseCase;"
+
+private fun String.isProductLotteryTagClass() =
+    this == "Lru/wildberries/productcard/ui/compose/price/items/LotteryTagKt;"
+
+private fun String.isCartLotteryPromoUseCaseClass() =
+    this == "Lru/wildberries/cart/firststep/screen/usecase/IsCartLotteryPromoAvailableUseCase;"
+
+// WB Brands falls back to a full-width "wb brands / Authentic items" hero placeholder
+// whenever its banner list is empty. `WbBrandsState.<init>` already supports a null
+// `BannersState` (turning off `hasBanners` with zero whitespace gap); nulling it there
+// and stopping `BannersDelegate.bind` from loading placeholders/banners activates the
+// app's own no-banners layout.
+private fun String.isWbBrandsStateClass() =
+    this == "Lru/wildberries/wbbrands/impl/presentation/wbbrands/model/WbBrandsState;"
+
+private fun String.isWbBrandsBannersDelegateClass() =
+    this == "Lru/wildberries/wbbrands/impl/presentation/wbbrands/viewmodel/delegate/BannersDelegate;"
+
+// WB Resale injects a full-tile animated "Sell with Resale" promo card into its 2-column
+// product grid whenever `ResaleContentConstructorData.isResaleProductBannerEnable` is true.
+// Forcing that constructor flag to false prevents the promo tile from being inserted while
+// keeping every product tile's START/END grid alignment intact (no blank cell).
+private fun String.isResaleContentConstructorDataClass() =
+    this == "Lru/wildberries/bazar/resalecatalog/screen/ResaleContentConstructorData;"
+
+// WB Travel renders three promo surfaces:
+// 1. Floating `ButtonPromoEntryPoint` / `ImagePromoEntryPoint` overlays pinned over feeds.
+// 2. Full-bleed top promo carousel (`HeaderSlideRepository` inside a 456dp `TravelMainHeaderKt`).
+// 3. In-feed `AdCarouselKt` shelves.
+// Emptying the slides keeps the dark themed header backdrop without promo text/dots, and
+// shrinking `TravelMainHeaderKt`'s hardcoded 456dp height to 224dp keeps the TopAppBar +
+// Search bar intact with no empty hero gap.
+private fun String.isTravelMainScreenUiContentClass() =
+    this == "Lru/wildberries/travel/main/home/presentation/ui/compose/TravelMainScreenUiContentKt;"
+
+private fun String.isTravelMainHeaderClass() =
+    this == "Lru/wildberries/travel/main/home/presentation/ui/compose/TravelMainHeaderKt;"
+
+private fun String.isTravelHeaderSlidesClass() =
+    this == "Lru/wildberries/travel/main/home/presentation/ui/compose/HeaderSlidesKt;"
+
+private fun String.isTravelAdCarouselClass() =
+    this == "Lru/wildberries/travel/main/home/presentation/ui/compose/AdCarouselKt;"
+
+private fun String.isTravelHeaderSlideRepositoryClass() =
+    this == "Lru/wildberries/travel/main/home/data/repository/HeaderSlideRepository;"
+
+// Unified banner shared composables used across MainPage, PersonalPage, Search, Deliveries,
+// Purchases, Checkout, BigSale, WbBrands, Travel, Eapteka, PromoCategories, etc.
+private val sharedBannerComposableClasses = setOf(
+    "Lru/wildberries/banners/impl/presentation/AdPlacementSharedComposableImpl;",
+    "Lru/wildberries/banners/impl/presentation/BannersCarouselSharedComposableImpl;",
+    "Lru/wildberries/banners/impl/presentation/GridBannersSharedComposableImpl;",
+    "Lru/wildberries/banners/impl/presentation/SliderBannerSharedComposableImpl;",
+    "Lru/wildberries/banners/impl/presentation/compose/searchcontext/SearchContextBannerSharedComposableImpl;",
+    "Lru/wildberries/banners/impl/presentation/compose/snippetbanner/RecommendationBannerSharedComposableImpl;",
+    "Lru/wildberries/banners/impl/presentation/compose/giftswidget/GiftsWidgetSharedComposableImpl;",
+)
+
+private fun String.isSharedBannerComposableClass() = this in sharedBannerComposableClasses
+
+// Logged-in Profile raffle informer block delegate.
+private fun String.isPersonalPagePromoInformerClass() =
+    this == "Lru/wildberries/personalpage/profile/delegate/blocks/PersonalPagePromoInformerBlockUiDelegate;"
+
+// Native Wildberries Ads SDK (`ads-media.wildberries.ru`) ad loader view model.
+private fun String.isWbAdsViewModelClass() =
+    this == "Lru/wildberries/ads/WbAds\$AdViewModel;"
+
+private const val TRAVEL_HEADER_ORIGINAL_HEIGHT_BITS = 0x43e40000 // 456.0f
+private const val TRAVEL_HEADER_COMPACT_HEIGHT_HEX = "0x43600000" // 224.0f
+
 @Suppress("unused")
 val removeWildberriesAdsPatch = bytecodePatch(
     name = "Remove Wildberries ads",
-    description = "Removes Wildberries home banners, grid banners, profile banners, promo headers, product recommendations, and lottery popups.",
+    description = "Removes Wildberries banners, WB Brands/Resale/Travel promos, raffle badges, promo headers, product recommendations, and lottery popups.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_WILDBERRIES)
@@ -329,6 +408,12 @@ val removeWildberriesAdsPatch = bytecodePatch(
         var patchedProductInfiniteRecommendationMethods = 0
         var patchedBigLotteryMethods = 0
         var patchedRaffleMethods = 0
+        var patchedPromoBadgeMethods = 0
+        var patchedWbBrandsBannerMethods = 0
+        var patchedResaleBannerMethods = 0
+        var patchedTravelPromoMethods = 0
+        var patchedSharedBannerMethods = 0
+        var patchedWbAdsSdkMethods = 0
 
         classDefForEach { classDef ->
             val classType = classDef.type
@@ -833,6 +918,278 @@ val removeWildberriesAdsPatch = bytecodePatch(
                         }
                     }
                 }
+
+                classType.isProductLotteryDataUseCaseClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        when {
+                            method.isSuspendMethod("isLotteryEnabled") ||
+                                method.returnType == "Ljava/lang/Object;" &&
+                                method.hasContinuationTail() &&
+                                method.hasImplementation() &&
+                                method.params().firstOrNull() == "Ljava/lang/Long;" -> {
+                                method.addInstructions(
+                                    0,
+                                    """
+                                        sget-object v0, Ljava/lang/Boolean;->FALSE:Ljava/lang/Boolean;
+                                        return-object v0
+                                    """,
+                                )
+                                patchedPromoBadgeMethods++
+                            }
+
+                            method.isSuspendObjectMethod("invoke") ||
+                                method.isSuspendObjectMethod("getLotteryData") ||
+                                method.returnType == "Ljava/lang/Object;" &&
+                                method.hasContinuationTail() &&
+                                method.hasImplementation() &&
+                                method.params().firstOrNull()?.endsWith("/ProductDomain;") == true -> {
+                                method.addInstructions(
+                                    0,
+                                    """
+                                        const/4 v0, 0x0
+                                        return-object v0
+                                    """,
+                                )
+                                patchedPromoBadgeMethods++
+                            }
+                        }
+                    }
+                }
+
+                classType.isProductLotteryTagClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (method.isStatic() && method.isComposableVoid()) {
+                            method.addInstructions(0, "return-void")
+                            patchedPromoBadgeMethods++
+                        }
+                    }
+                }
+
+                classType.isCartLotteryPromoUseCaseClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (
+                            method.isSuspendMethod("isFeatureEnabled") ||
+                            method.isSuspendMethod("invoke") ||
+                            method.returnType == "Ljava/lang/Object;" &&
+                            method.hasContinuationTail() &&
+                            method.hasImplementation() &&
+                            (
+                                method.params().size == 1 ||
+                                    method.params().firstOrNull() == "Ljava/lang/Long;"
+                                )
+                        ) {
+                            method.addInstructions(
+                                0,
+                                """
+                                    sget-object v0, Ljava/lang/Boolean;->FALSE:Ljava/lang/Boolean;
+                                    return-object v0
+                                """,
+                            )
+                            patchedPromoBadgeMethods++
+                        }
+                    }
+                }
+
+                classType.isWbBrandsStateClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (
+                            method.name == "<init>" &&
+                            method.hasImplementation() &&
+                            method.params().let { params ->
+                                params.size == 3 && params[2].endsWith("/BannersState;")
+                            }
+                        ) {
+                            method.addInstructions(0, "const/16 p3, 0x0")
+                            patchedWbBrandsBannerMethods++
+                        }
+                    }
+                }
+
+                classType.isWbBrandsBannersDelegateClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (
+                            !method.isStatic() &&
+                            method.returnType == "V" &&
+                            method.hasImplementation() &&
+                            (
+                                method.name == "bind" ||
+                                    method.params().let { params ->
+                                        params.size == 3 && params[1].endsWith("/WbBrandsState;")
+                                    }
+                                )
+                        ) {
+                            method.addInstructions(0, "return-void")
+                            patchedWbBrandsBannerMethods++
+                        }
+                    }
+                }
+
+                classType.isResaleContentConstructorDataClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (
+                            method.name == "<init>" &&
+                            method.hasImplementation() &&
+                            method.params() == listOf("Z", "Z")
+                        ) {
+                            method.addInstructions(0, "const/16 p1, 0x0")
+                            patchedResaleBannerMethods++
+                        }
+                    }
+                }
+
+                classType.isTravelMainScreenUiContentClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        val params = method.params()
+                        if (
+                            method.isStatic() &&
+                            method.isComposableVoid() &&
+                            params.firstOrNull() == "Ljava/lang/String;" &&
+                            params.any {
+                                it.endsWith("/PromoInfo;") || it.endsWith("/PromoProperties;")
+                            }
+                        ) {
+                            method.addInstructions(0, "return-void")
+                            patchedTravelPromoMethods++
+                        }
+                    }
+                }
+
+                classType.isTravelAdCarouselClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (
+                            method.isStatic() &&
+                            method.isComposableVoid() &&
+                            method.params().firstOrNull()?.endsWith("/AdCarouselV1Shelf;") == true
+                        ) {
+                            method.addInstructions(0, "return-void")
+                            patchedTravelPromoMethods++
+                        }
+                    }
+                }
+
+                classType.isTravelHeaderSlideRepositoryClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (
+                            method.hasImplementation() &&
+                            method.hasContinuationTail() &&
+                            (
+                                method.returnType == "Ljava/lang/Object;" ||
+                                    method.returnType == "Ljava/io/Serializable;"
+                                ) &&
+                            (
+                                method.name == "getHeaderSlides" ||
+                                    method.suspendSourceName() == "getHeaderSlides" ||
+                                    method.params().size == 1
+                                )
+                        ) {
+                            // `ArrayList` satisfies both `Object` and `Serializable` (R8 narrows
+                            // the suspend return type to `Serializable` on 7.9.x).
+                            method.addInstructions(
+                                0,
+                                """
+                                    new-instance v0, Ljava/util/ArrayList;
+                                    invoke-direct {v0}, Ljava/util/ArrayList;-><init>()V
+                                    return-object v0
+                                """,
+                            )
+                            patchedTravelPromoMethods++
+                        }
+                    }
+                }
+
+                classType.isTravelHeaderSlidesClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        val params = method.params()
+                        if (
+                            method.isStatic() &&
+                            method.isComposableVoid() &&
+                            params.firstOrNull() == "Ljava/util/List;"
+                        ) {
+                            // Live header promo slides arrive via `Layout` as well as `HeaderSlideRepository`.
+                            // Replacing `list` (`p0`) with an empty list keeps `HeaderSlides`'s themed
+                            // backdrop box while rendering zero promo slides and zero pager dots.
+                            method.addInstructions(
+                                0,
+                                """
+                                    invoke-static {}, Ljava/util/Collections;->emptyList()Ljava/util/List;
+                                    move-result-object p0
+                                """,
+                            )
+                            patchedTravelPromoMethods++
+                        }
+                    }
+                }
+
+                classType.isTravelMainHeaderClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (
+                            method.isStatic() &&
+                            method.isComposableVoid() &&
+                            method.params().any { it.endsWith("/SearchButtonText;") }
+                        ) {
+                            val instructions = method.instructionsOrNull?.toList().orEmpty()
+                            val heightIndex = instructions.indexOfFirst { instruction ->
+                                instruction is NarrowLiteralInstruction &&
+                                    instruction is OneRegisterInstruction &&
+                                    instruction.narrowLiteral == TRAVEL_HEADER_ORIGINAL_HEIGHT_BITS
+                            }
+                            if (heightIndex >= 0) {
+                                val register =
+                                    (instructions[heightIndex] as OneRegisterInstruction).registerA
+                                method.replaceInstruction(
+                                    heightIndex,
+                                    "const v$register, $TRAVEL_HEADER_COMPACT_HEIGHT_HEX",
+                                )
+                                patchedTravelPromoMethods++
+                            }
+                        }
+                    }
+                }
+
+                classType.isSharedBannerComposableClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        val params = method.params()
+                        if (
+                            !method.isStatic() &&
+                            method.isComposableVoid() &&
+                            params.size == 3 &&
+                            params[0].endsWith("SharedComposable\$Args;")
+                        ) {
+                            method.addInstructions(0, "return-void")
+                            patchedSharedBannerMethods++
+                        }
+                    }
+                }
+
+                classType.isPersonalPagePromoInformerClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (
+                            !method.isStatic() &&
+                            method.isComposableVoid() &&
+                            method.params().firstOrNull()?.endsWith("/PromoInformerContent;") == true
+                        ) {
+                            method.addInstructions(0, "return-void")
+                            patchedRaffleMethods++
+                        }
+                    }
+                }
+
+                classType.isWbAdsViewModelClass() -> {
+                    mutableClassDefBy(classDef).methods.forEach { method ->
+                        if (
+                            !method.isStatic() &&
+                            method.returnType == "V" &&
+                            method.hasImplementation() &&
+                            (
+                                method.name == "load" ||
+                                    method.params().firstOrNull() == "Lru/wildberries/ads/WbAds;"
+                                )
+                        ) {
+                            method.addInstructions(0, "return-void")
+                            patchedWbAdsSdkMethods++
+                        }
+                    }
+                }
             }
         }
 
@@ -915,8 +1272,14 @@ val removeWildberriesAdsPatch = bytecodePatch(
                 "$patchedProductSellerRecommendationMethods product seller recommendation methods, " +
                 "$patchedSellerMergedBlockMethods merged seller block methods, " +
                 "$patchedProductInfiniteRecommendationMethods product infinite recommendation methods, and " +
-                "$patchedBigLotteryMethods lottery methods, and " +
-                "$patchedRaffleMethods raffle methods.",
+                "$patchedBigLotteryMethods lottery methods, " +
+                "$patchedRaffleMethods raffle methods, " +
+                "$patchedPromoBadgeMethods promo badge methods, " +
+                "$patchedWbBrandsBannerMethods WB Brands banner methods, " +
+                "$patchedResaleBannerMethods Resale banner methods, " +
+                "$patchedTravelPromoMethods Travel promo methods, " +
+                "$patchedSharedBannerMethods shared banner methods, and " +
+                "$patchedWbAdsSdkMethods WB Ads SDK methods.",
         )
     }
 }
