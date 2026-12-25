@@ -61,10 +61,15 @@ private val hiddenAdLayouts = listOf(
     "res/layout/ad_avito_network_avl_bdui.xml",
     "res/layout/yandex_ad.xml",
     "res/layout/yandex_list_ad.xml",
-    "res/layout/yandex_avl_ad.xml",
     "res/layout/my_target_ad.xml",
     "res/layout/my_target_list_ad.xml",
     "res/layout/sales_promo_widget_item.xml",
+)
+
+// Avito 240.0 dropped the Yandex AVL ad together with its layout, blueprint and
+// presenter. Older supported builds still ship it, so hide it only when present.
+private val legacyAdLayouts = listOf(
+    "res/layout/yandex_avl_ad.xml",
 )
 
 private val hiddenHomeBannerLayouts = listOf(
@@ -181,6 +186,13 @@ private val removeAdResourcesPatch = resourcePatch {
                 missing += path
                 return@forEach
             }
+            document(path).use { document ->
+                document.documentElement.hideView()
+            }
+            hiddenLayouts++
+        }
+
+        legacyAdLayouts.filter { this[it].isFile }.forEach { path ->
             document(path).use { document ->
                 document.documentElement.hideView()
             }
