@@ -1054,7 +1054,20 @@ val removeWildberriesAdsPatch = bytecodePatch(
                 }
 
                 classType.isWbBrandsStateClass() -> {
-                    sawWbBrandsState = true
+                    // 7.8+ uses a 3-param `(State, Boolean, BannersState?)` constructor where a
+                    // null `BannersState` activates the no-banners layout. Older 7.7.x builds use
+                    // a non-null 2-param `(State, BannersState)` sealed class (`Disabled`/`Enabled`)
+                    // that dereferences `bannersState` immediately, so exempt only that legacy
+                    // 2-param signature from validation while still catching future 3-param drift.
+                    val hasLegacyTwoParamCtor = classDef.methods.any { method ->
+                        method.name == "<init>" &&
+                            method.params().let { params ->
+                                params.size == 2 && params[1].endsWith("/BannersState;")
+                            }
+                    }
+                    if (!hasLegacyTwoParamCtor) {
+                        sawWbBrandsState = true
+                    }
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         if (
                             method.name == "<init>" &&
