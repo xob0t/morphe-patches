@@ -1,41 +1,8 @@
-## [1.15.4](https://github.com/xob0t/morphe-patches/compare/v1.15.3...v1.15.4) (2026-12-24)
+## [1.15.5-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.15.4...v1.15.5-dev.1) (2026-12-25)
 
 ### 🐛 Bug Fixes
 
-* **ozon:** support version 19.49.1 ([4f0e2a2](https://github.com/xob0t/morphe-patches/commit/4f0e2a299a287ae972bdf476286cdb000ba34a60))
-
-## [1.15.3](https://github.com/xob0t/morphe-patches/compare/v1.15.2...v1.15.3) (2026-12-22)
-
-### 🐛 Bug Fixes
-
-* **wildberries:** support version 7.9.4002-rustore ([70d3337](https://github.com/xob0t/morphe-patches/commit/70d3337f43733d39fc526e596f0396ebf5e46fdf))
-
-## [1.15.2](https://github.com/xob0t/morphe-patches/compare/v1.15.1...v1.15.2) (2026-12-16)
-
-### 🐛 Bug Fixes
-
-* **wildberries:** support version 7.9.3001-rustore ([f11fd59](https://github.com/xob0t/morphe-patches/commit/f11fd591bc6835092da45cc029b0a65b416a9cad))
-
-## [1.15.1](https://github.com/xob0t/morphe-patches/compare/v1.15.0...v1.15.1) (2026-12-16)
-
-### 🐛 Bug Fixes
-
-* **ozon:** support version 19.48.1 ([d2ecc91](https://github.com/xob0t/morphe-patches/commit/d2ecc9197c2fafad839db3b0869d38f4ea8f61f8))
-
-## [1.15.0](https://github.com/xob0t/morphe-patches/compare/v1.14.26...v1.15.0) (2026-12-12)
-
-### 🐛 Bug Fixes
-
-* **avito:** resolve ProfileTabContent items through outlined toString helpers ([#200](https://github.com/xob0t/morphe-patches/issues/200)) ([4eacc29](https://github.com/xob0t/morphe-patches/commit/4eacc29be053efa4ef2f6599baad765d3ae0c3cc))
-
-### ✨ New Features
-
-* **avito:** hide Beduin onboarding sheets on launch ([#203](https://github.com/xob0t/morphe-patches/issues/203)) ([c8fdab7](https://github.com/xob0t/morphe-patches/commit/c8fdab770b5a23b0e391186b4ab3b4ae60383e86))
-* **avito:** hide the installments anchor chip on offer pages ([#206](https://github.com/xob0t/morphe-patches/issues/206)) ([a1c7bd4](https://github.com/xob0t/morphe-patches/commit/a1c7bd4e28a63e24a633b892e7315a85d10fc280))
-* **avito:** hide the prize-portal coin chip in the toolbars ([#204](https://github.com/xob0t/morphe-patches/issues/204)) ([c48c6a5](https://github.com/xob0t/morphe-patches/commit/c48c6a53c18af124746d051d09e10952dfbd3942))
-* **avito:** hide the profile promo carousel ([#201](https://github.com/xob0t/morphe-patches/issues/201)) ([7029f64](https://github.com/xob0t/morphe-patches/commit/7029f64a993dfcf99e5df960fcec2b6e2685d12a))
-* **avito:** optional toggle to hide the profile charity section ([#202](https://github.com/xob0t/morphe-patches/issues/202)) ([0a6feb8](https://github.com/xob0t/morphe-patches/commit/0a6feb8cd79c00a5aea3077106e0f10c1edd3e03))
-* **avito:** remove sponsored sales banners on offer pages ([#205](https://github.com/xob0t/morphe-patches/issues/205)) ([2591bb6](https://github.com/xob0t/morphe-patches/commit/2591bb66f74a92c386afbfbd1dea9741fe473aba))
+* **wildberries:** remove raffle badges, Brands, Resale, and Travel promos ([#216](https://github.com/xob0t/morphe-patches/issues/216)) ([47474dd](https://github.com/xob0t/morphe-patches/commit/47474dda56a8090fc8e3af1553920439653df942))
 
 ## [1.15.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.15.0-dev.1...v1.15.0-dev.2) (2026-12-12)
 
