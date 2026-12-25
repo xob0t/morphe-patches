@@ -16,6 +16,8 @@ import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstructio
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 
 private val nullableBannerWrapperGetters = setOf(
@@ -92,11 +94,15 @@ private fun Method.hasContinuationTail() = parameterTypes.lastOrNull()?.toString
 // OR by a signature that is unique within its already-identified class.
 
 private const val COMPOSER = "Landroidx/compose/runtime/Composer;"
+private const val MUTABLE_STATE = "Landroidx/compose/runtime/MutableState;"
 
 private const val KOTLIN_UNIT = "Lkotlin/Unit;"
 private const val FLOW_KT = "Lkotlinx/coroutines/flow/FlowKt;"
 private const val FLOW = "Lkotlinx/coroutines/flow/Flow;"
 private const val EMPTY_FLOW = "Lkotlinx/coroutines/flow/EmptyFlow;"
+private const val LOTTERY_DATA = "Lru/wildberries/productcard/domain/model/LotteryData;"
+private const val WB_BRANDS_DELEGATE_SUPER =
+    "Lru/wildberries/wbbrands/impl/presentation/wbbrands/viewmodel/delegate/Delegate;"
 
 private fun Method.params() = parameterTypes.map { it.toString() }
 
@@ -341,13 +347,23 @@ private val sharedBannerComposableClasses = setOf(
 
 private fun String.isSharedBannerComposableClass() = this in sharedBannerComposableClasses
 
-// Logged-in Profile raffle informer block delegate.
-private fun String.isPersonalPagePromoInformerClass() =
-    this == "Lru/wildberries/personalpage/profile/delegate/blocks/PersonalPagePromoInformerBlockUiDelegate;"
+// Logged-in Profile raffle informer composable (targets only the raffle block, leaving
+// sibling daily cashback reward branches on older builds untouched).
+private fun String.isProfileRaffleBlockClass() =
+    this == "Lru/wildberries/personalpage/profile/presentation/compose/RaffleBlockComposeKt;"
 
 // Native Wildberries Ads SDK (`ads-media.wildberries.ru`) ad loader view model.
 private fun String.isWbAdsViewModelClass() =
     this == "Lru/wildberries/ads/WbAds\$AdViewModel;"
+
+private fun Method.parameterRegisterIndex(paramIndex: Int): Int {
+    var reg = if (isStatic()) 0 else 1
+    for (i in 0 until paramIndex) {
+        val type = parameterTypes[i].toString()
+        reg += if (type == "J" || type == "D") 2 else 1
+    }
+    return reg
+}
 
 private const val TRAVEL_HEADER_ORIGINAL_HEIGHT_BITS = 0x43e40000 // 456.0f
 private const val TRAVEL_HEADER_COMPACT_HEIGHT_HEX = "0x43600000" // 224.0f
@@ -393,6 +409,20 @@ val removeWildberriesAdsPatch = bytecodePatch(
             } ?: throw PatchException("Could not find kotlinx.coroutines.flow.FlowKt.emptyFlow()")
             "$FLOW_KT->${method.name}()$FLOW"
         }
+        val lotteryDataDisabledField by lazy {
+            classDefByOrNull(LOTTERY_DATA)
+                ?.staticFields
+                ?.singleOrNull { it.type == LOTTERY_DATA }
+                ?.let { "$LOTTERY_DATA->${it.name}:$LOTTERY_DATA" }
+        }
+        val mutableStateSetValue by lazy {
+            val method = classDefByOrNull(MUTABLE_STATE)?.methods?.singleOrNull { method ->
+                method.returnType == "V" &&
+                    method.params() == listOf("Ljava/lang/Object;") &&
+                    (method.name == "setValue" || !method.isStatic())
+            } ?: throw PatchException("Could not find androidx.compose.runtime.MutableState.setValue(Object)")
+            "$MUTABLE_STATE->${method.name}(Ljava/lang/Object;)V"
+        }
 
         var patchedBannerWrapperNullableGetters = 0
         var patchedBannerWrapperListGetters = 0
@@ -408,12 +438,35 @@ val removeWildberriesAdsPatch = bytecodePatch(
         var patchedProductInfiniteRecommendationMethods = 0
         var patchedBigLotteryMethods = 0
         var patchedRaffleMethods = 0
-        var patchedPromoBadgeMethods = 0
-        var patchedWbBrandsBannerMethods = 0
+        var patchedProductLotteryDataMethods = 0
+        var patchedProductLotteryTagMethods = 0
+        var patchedCartLotteryPromoMethods = 0
+        var patchedWbBrandsStateMethods = 0
+        var patchedWbBrandsBannersDelegateMethods = 0
         var patchedResaleBannerMethods = 0
-        var patchedTravelPromoMethods = 0
+        var patchedTravelFloatingPromoMethods = 0
+        var patchedTravelAdCarouselMethods = 0
+        var patchedTravelHeaderSlideRepoMethods = 0
+        var patchedTravelHeaderSlidesMethods = 0
+        var patchedTravelHeaderHeightMethods = 0
         var patchedSharedBannerMethods = 0
+        var patchedProfileRaffleBlockMethods = 0
         var patchedWbAdsSdkMethods = 0
+
+        var sawLotteryDataUseCase = false
+        var sawLotteryTag = false
+        var sawCartLotteryUseCase = false
+        var sawWbBrandsState = false
+        var sawWbBrandsBannersDelegate = false
+        var sawResaleConstructorData = false
+        var sawTravelMainUiContent = false
+        var sawTravelAdCarousel = false
+        var sawTravelHeaderSlideRepository = false
+        var sawTravelHeaderSlides = false
+        var sawTravelMainHeader = false
+        var sawSharedBannerClasses = 0
+        var sawProfileRaffleBlock = false
+        var sawWbAdsViewModel = false
 
         classDefForEach { classDef ->
             val classType = classDef.type
@@ -920,6 +973,7 @@ val removeWildberriesAdsPatch = bytecodePatch(
                 }
 
                 classType.isProductLotteryDataUseCaseClass() -> {
+                    sawLotteryDataUseCase = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         when {
                             method.isSuspendMethod("isLotteryEnabled") ||
@@ -934,7 +988,7 @@ val removeWildberriesAdsPatch = bytecodePatch(
                                         return-object v0
                                     """,
                                 )
-                                patchedPromoBadgeMethods++
+                                patchedProductLotteryDataMethods++
                             }
 
                             method.isSuspendObjectMethod("invoke") ||
@@ -943,29 +997,38 @@ val removeWildberriesAdsPatch = bytecodePatch(
                                 method.hasContinuationTail() &&
                                 method.hasImplementation() &&
                                 method.params().firstOrNull()?.endsWith("/ProductDomain;") == true -> {
-                                method.addInstructions(
-                                    0,
-                                    """
-                                        const/4 v0, 0x0
-                                        return-object v0
-                                    """,
-                                )
-                                patchedPromoBadgeMethods++
+                                // Callers dereference `LotteryData.isVisible` directly, so return the
+                                // non-null `LotteryData.disabled` singleton rather than `null`. If the
+                                // singleton field cannot be resolved, leave this method intact and let
+                                // `isLotteryEnabled` (patched to FALSE above) take the disabled branch.
+                                val disabledField = lotteryDataDisabledField
+                                if (disabledField != null) {
+                                    method.addInstructions(
+                                        0,
+                                        """
+                                            sget-object v0, $disabledField
+                                            return-object v0
+                                        """,
+                                    )
+                                    patchedProductLotteryDataMethods++
+                                }
                             }
                         }
                     }
                 }
 
                 classType.isProductLotteryTagClass() -> {
+                    sawLotteryTag = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         if (method.isStatic() && method.isComposableVoid()) {
                             method.addInstructions(0, "return-void")
-                            patchedPromoBadgeMethods++
+                            patchedProductLotteryTagMethods++
                         }
                     }
                 }
 
                 classType.isCartLotteryPromoUseCaseClass() -> {
+                    sawCartLotteryUseCase = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         if (
                             method.isSuspendMethod("isFeatureEnabled") ||
@@ -985,12 +1048,13 @@ val removeWildberriesAdsPatch = bytecodePatch(
                                     return-object v0
                                 """,
                             )
-                            patchedPromoBadgeMethods++
+                            patchedCartLotteryPromoMethods++
                         }
                     }
                 }
 
                 classType.isWbBrandsStateClass() -> {
+                    sawWbBrandsState = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         if (
                             method.name == "<init>" &&
@@ -1000,12 +1064,13 @@ val removeWildberriesAdsPatch = bytecodePatch(
                             }
                         ) {
                             method.addInstructions(0, "const/16 p3, 0x0")
-                            patchedWbBrandsBannerMethods++
+                            patchedWbBrandsStateMethods++
                         }
                     }
                 }
 
                 classType.isWbBrandsBannersDelegateClass() -> {
+                    sawWbBrandsBannersDelegate = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         if (
                             !method.isStatic() &&
@@ -1018,13 +1083,27 @@ val removeWildberriesAdsPatch = bytecodePatch(
                                     }
                                 )
                         ) {
-                            method.addInstructions(0, "return-void")
-                            patchedWbBrandsBannerMethods++
+                            // Preserve `super.bind(...)` so `Delegate.requireContext()` stays
+                            // initialized if `WBBrandsDelegateFacade` later dispatches commands
+                            // (e.g., on menu error or tablet-mode change), then return before
+                            // launching placeholder/banner coroutines.
+                            val instructions = method.instructionsOrNull?.toList().orEmpty()
+                            val superBindIndex = instructions.indexOfFirst { instruction ->
+                                (instruction.opcode == Opcode.INVOKE_SUPER ||
+                                    instruction.opcode == Opcode.INVOKE_SUPER_RANGE) &&
+                                    ((instruction as? ReferenceInstruction)?.reference as? MethodReference)
+                                        ?.definingClass == WB_BRANDS_DELEGATE_SUPER
+                            }
+                            if (superBindIndex >= 0) {
+                                method.addInstructions(superBindIndex + 1, "return-void")
+                                patchedWbBrandsBannersDelegateMethods++
+                            }
                         }
                     }
                 }
 
                 classType.isResaleContentConstructorDataClass() -> {
+                    sawResaleConstructorData = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         if (
                             method.name == "<init>" &&
@@ -1038,6 +1117,7 @@ val removeWildberriesAdsPatch = bytecodePatch(
                 }
 
                 classType.isTravelMainScreenUiContentClass() -> {
+                    sawTravelMainUiContent = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         val params = method.params()
                         if (
@@ -1049,12 +1129,13 @@ val removeWildberriesAdsPatch = bytecodePatch(
                             }
                         ) {
                             method.addInstructions(0, "return-void")
-                            patchedTravelPromoMethods++
+                            patchedTravelFloatingPromoMethods++
                         }
                     }
                 }
 
                 classType.isTravelAdCarouselClass() -> {
+                    sawTravelAdCarousel = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         if (
                             method.isStatic() &&
@@ -1062,12 +1143,13 @@ val removeWildberriesAdsPatch = bytecodePatch(
                             method.params().firstOrNull()?.endsWith("/AdCarouselV1Shelf;") == true
                         ) {
                             method.addInstructions(0, "return-void")
-                            patchedTravelPromoMethods++
+                            patchedTravelAdCarouselMethods++
                         }
                     }
                 }
 
                 classType.isTravelHeaderSlideRepositoryClass() -> {
+                    sawTravelHeaderSlideRepository = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         if (
                             method.hasImplementation() &&
@@ -1092,12 +1174,13 @@ val removeWildberriesAdsPatch = bytecodePatch(
                                     return-object v0
                                 """,
                             )
-                            patchedTravelPromoMethods++
+                            patchedTravelHeaderSlideRepoMethods++
                         }
                     }
                 }
 
                 classType.isTravelHeaderSlidesClass() -> {
+                    sawTravelHeaderSlides = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         val params = method.params()
                         if (
@@ -1115,19 +1198,23 @@ val removeWildberriesAdsPatch = bytecodePatch(
                                     move-result-object p0
                                 """,
                             )
-                            patchedTravelPromoMethods++
+                            patchedTravelHeaderSlidesMethods++
                         }
                     }
                 }
 
                 classType.isTravelMainHeaderClass() -> {
+                    sawTravelMainHeader = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
-                        if (
-                            method.isStatic() &&
-                            method.isComposableVoid() &&
-                            method.params().any { it.endsWith("/SearchButtonText;") }
-                        ) {
+                        if (method.isStatic() && method.isComposableVoid()) {
                             val instructions = method.instructionsOrNull?.toList().orEmpty()
+                            val hasTravelHeaderTag = instructions.any { instruction ->
+                                (instruction.opcode == Opcode.CONST_STRING ||
+                                    instruction.opcode == Opcode.CONST_STRING_JUMBO) &&
+                                    ((instruction as? ReferenceInstruction)?.reference as? StringReference)
+                                        ?.string == "travelMainHeader"
+                            }
+                            if (!hasTravelHeaderTag) return@forEach
                             val heightIndex = instructions.indexOfFirst { instruction ->
                                 instruction is NarrowLiteralInstruction &&
                                     instruction is OneRegisterInstruction &&
@@ -1140,13 +1227,14 @@ val removeWildberriesAdsPatch = bytecodePatch(
                                     heightIndex,
                                     "const v$register, $TRAVEL_HEADER_COMPACT_HEIGHT_HEX",
                                 )
-                                patchedTravelPromoMethods++
+                                patchedTravelHeaderHeightMethods++
                             }
                         }
                     }
                 }
 
                 classType.isSharedBannerComposableClass() -> {
+                    sawSharedBannerClasses++
                     mutableClassDefBy(classDef).methods.forEach { method ->
                         val params = method.params()
                         if (
@@ -1161,31 +1249,46 @@ val removeWildberriesAdsPatch = bytecodePatch(
                     }
                 }
 
-                classType.isPersonalPagePromoInformerClass() -> {
+                classType.isProfileRaffleBlockClass() -> {
+                    sawProfileRaffleBlock = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
-                        if (
-                            !method.isStatic() &&
-                            method.isComposableVoid() &&
-                            method.params().firstOrNull()?.endsWith("/PromoInformerContent;") == true
-                        ) {
+                        if (method.isStatic() && method.isComposableVoid()) {
                             method.addInstructions(0, "return-void")
-                            patchedRaffleMethods++
+                            patchedProfileRaffleBlockMethods++
                         }
                     }
                 }
 
                 classType.isWbAdsViewModelClass() -> {
+                    sawWbAdsViewModel = true
                     mutableClassDefBy(classDef).methods.forEach { method ->
+                        val params = method.params()
+                        val mutableStateParamIndex = params.indexOf(MUTABLE_STATE)
                         if (
                             !method.isStatic() &&
                             method.returnType == "V" &&
                             method.hasImplementation() &&
+                            mutableStateParamIndex >= 0 &&
                             (
                                 method.name == "load" ||
-                                    method.params().firstOrNull() == "Lru/wildberries/ads/WbAds;"
+                                    params.firstOrNull() == "Lru/wildberries/ads/WbAds;"
                                 )
                         ) {
-                            method.addInstructions(0, "return-void")
+                            // `WbAds.prepareForRender` maps a null bid list to `AdState.Loading`
+                            // (which renders a permanent 150dp shimmer in Deliveries), whereas an
+                            // empty list maps to `AdState.Failure` (hidden, 0dp). Populate the
+                            // `MutableState` with `Collections.emptyList()` before returning.
+                            val mutableStateReg = method.parameterRegisterIndex(mutableStateParamIndex)
+                            method.addInstructions(
+                                0,
+                                """
+                                    invoke-static {}, Ljava/util/Collections;->emptyList()Ljava/util/List;
+                                    move-result-object v0
+                                    move-object/from16 v1, p$mutableStateReg
+                                    invoke-interface {v1, v0}, $mutableStateSetValue
+                                    return-void
+                                """,
+                            )
                             patchedWbAdsSdkMethods++
                         }
                     }
@@ -1250,6 +1353,40 @@ val removeWildberriesAdsPatch = bytecodePatch(
             }
             if (patchedBigLotteryMethods == 0) add("lottery")
             if (patchedRaffleMethods == 0) add("raffle")
+            if (sawLotteryDataUseCase && patchedProductLotteryDataMethods == 0) {
+                add("product lottery data")
+            }
+            if (sawLotteryTag && patchedProductLotteryTagMethods == 0) add("product lottery tag")
+            if (sawCartLotteryUseCase && patchedCartLotteryPromoMethods == 0) {
+                add("cart lottery promo")
+            }
+            if (sawWbBrandsState && patchedWbBrandsStateMethods == 0) add("WB Brands state")
+            if (sawWbBrandsBannersDelegate && patchedWbBrandsBannersDelegateMethods == 0) {
+                add("WB Brands banners delegate")
+            }
+            if (sawResaleConstructorData && patchedResaleBannerMethods == 0) add("Resale banner")
+            if (sawTravelMainUiContent && patchedTravelFloatingPromoMethods == 0) {
+                add("Travel floating promos")
+            }
+            if (sawTravelAdCarousel && patchedTravelAdCarouselMethods == 0) {
+                add("Travel ad carousel")
+            }
+            if (sawTravelHeaderSlideRepository && patchedTravelHeaderSlideRepoMethods == 0) {
+                add("Travel header slide repository")
+            }
+            if (sawTravelHeaderSlides && patchedTravelHeaderSlidesMethods == 0) {
+                add("Travel header slides")
+            }
+            if (sawTravelMainHeader && patchedTravelHeaderHeightMethods == 0) {
+                add("Travel header height")
+            }
+            if (sawSharedBannerClasses > 0 && patchedSharedBannerMethods < sawSharedBannerClasses) {
+                add("shared banners ($patchedSharedBannerMethods/$sawSharedBannerClasses)")
+            }
+            if (sawProfileRaffleBlock && patchedProfileRaffleBlockMethods == 0) {
+                add("profile raffle block")
+            }
+            if (sawWbAdsViewModel && patchedWbAdsSdkMethods == 0) add("WB Ads SDK")
         }
         if (missingTargets.isNotEmpty()) {
             throw PatchException(
@@ -1257,6 +1394,19 @@ val removeWildberriesAdsPatch = bytecodePatch(
                     missingTargets.joinToString(", "),
             )
         }
+
+        val patchedPromoBadgeMethods =
+            patchedProductLotteryDataMethods +
+                patchedProductLotteryTagMethods +
+                patchedCartLotteryPromoMethods
+        val patchedWbBrandsBannerMethods =
+            patchedWbBrandsStateMethods + patchedWbBrandsBannersDelegateMethods
+        val patchedTravelPromoMethods =
+            patchedTravelFloatingPromoMethods +
+                patchedTravelAdCarouselMethods +
+                patchedTravelHeaderSlideRepoMethods +
+                patchedTravelHeaderSlidesMethods +
+                patchedTravelHeaderHeightMethods
 
         println(
             "Remove Wildberries ads: ${if (shouldHideRecommendationGrids) "hid" else "kept"} recommendation grids, " +
@@ -1274,11 +1424,12 @@ val removeWildberriesAdsPatch = bytecodePatch(
                 "$patchedProductInfiniteRecommendationMethods product infinite recommendation methods, and " +
                 "$patchedBigLotteryMethods lottery methods, " +
                 "$patchedRaffleMethods raffle methods, " +
+                "$patchedProfileRaffleBlockMethods profile raffle block methods, " +
                 "$patchedPromoBadgeMethods promo badge methods, " +
                 "$patchedWbBrandsBannerMethods WB Brands banner methods, " +
                 "$patchedResaleBannerMethods Resale banner methods, " +
-                "$patchedTravelPromoMethods Travel promo methods, " +
-                "$patchedSharedBannerMethods shared banner methods, and " +
+                "$patchedTravelPromoMethods Travel promo methods ($patchedTravelHeaderHeightMethods header height), " +
+                "$patchedSharedBannerMethods/$sawSharedBannerClasses shared banner methods, and " +
                 "$patchedWbAdsSdkMethods WB Ads SDK methods.",
         )
     }
