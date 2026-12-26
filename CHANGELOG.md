@@ -1,3 +1,9 @@
+## [1.15.5-dev.3](https://github.com/xob0t/morphe-patches/compare/v1.15.5-dev.2...v1.15.5-dev.3) (2026-12-26)
+
+### 🐛 Bug Fixes
+
+* **avito:** support version 240.0 ([#218](https://github.com/xob0t/morphe-patches/issues/218)) ([2728f10](https://github.com/xob0t/morphe-patches/commit/2728f10977a87960dd5a4a86e443eb6a177fa218))
+
 ## [1.15.5-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.15.5-dev.1...v1.15.5-dev.2) (2026-12-26)
 
 ### 🐛 Bug Fixes

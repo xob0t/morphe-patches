@@ -1,5 +1,5 @@
 {
-  "version": "1.15.5-dev.2",
+  "version": "1.15.5-dev.3",
   "patches": [
     {
       "name": "AMOLED dark theme",
@@ -15,6 +15,13 @@
           "appIconColor": "#00AAFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
             {
               "version": "239.1",
               "versionCode": 3684,
@@ -163,6 +170,13 @@
           "appIconColor": "#00AAFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
             {
               "version": "239.1",
               "versionCode": 3684,
@@ -493,6 +507,13 @@
           "signatures": null,
           "targets": [
             {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
+            {
               "version": "239.1",
               "versionCode": 3684,
               "isExperimental": false,
@@ -639,6 +660,13 @@
           "appIconColor": "#00AAFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
             {
               "version": "239.1",
               "versionCode": 3684,
@@ -787,6 +815,13 @@
           "signatures": null,
           "targets": [
             {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
+            {
               "version": "239.1",
               "versionCode": 3684,
               "isExperimental": false,
@@ -933,6 +968,13 @@
           "appIconColor": "#00AAFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
             {
               "version": "239.1",
               "versionCode": 3684,
@@ -1736,6 +1778,13 @@
           "signatures": null,
           "targets": [
             {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
+            {
               "version": "239.1",
               "versionCode": 3684,
               "isExperimental": false,
@@ -1914,6 +1963,13 @@
           "appIconColor": "#00AAFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
             {
               "version": "239.1",
               "versionCode": 3684,
