@@ -1,3 +1,9 @@
+## [1.15.5-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.15.5-dev.1...v1.15.5-dev.2) (2026-12-26)
+
+### 🐛 Bug Fixes
+
+* **tbank:** support the 8.9.1 shopping and offer layouts ([#219](https://github.com/xob0t/morphe-patches/issues/219)) ([6926d7b](https://github.com/xob0t/morphe-patches/commit/6926d7b7c4019e8fbb6eedbc86145a5b8672c912))
+
 ## [1.15.5-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.15.4...v1.15.5-dev.1) (2026-12-25)
 
 ### 🐛 Bug Fixes

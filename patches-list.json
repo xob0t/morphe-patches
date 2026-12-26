@@ -1,5 +1,5 @@
 {
-  "version": "1.15.5-dev.1",
+  "version": "1.15.5-dev.2",
   "patches": [
     {
       "name": "AMOLED dark theme",
@@ -308,6 +308,13 @@
           "appIconColor": "#FFDD2D",
           "signatures": null,
           "targets": [
+            {
+              "version": "8.9.1",
+              "versionCode": 13626,
+              "isExperimental": false,
+              "minSdk": 29,
+              "description": null
+            },
             {
               "version": "8.8.1",
               "versionCode": 13526,
@@ -1279,6 +1286,13 @@
           "appIconColor": "#FFDD2D",
           "signatures": null,
           "targets": [
+            {
+              "version": "8.9.1",
+              "versionCode": 13626,
+              "isExperimental": false,
+              "minSdk": 29,
+              "description": null
+            },
             {
               "version": "8.8.1",
               "versionCode": 13526,
