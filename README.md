@@ -10,15 +10,15 @@ Personal Morphe patches for Android apps.
 ## Patches
 
 <!-- PATCHES_START EXPANDED -->
-> **[v1.15.4](https://github.com/xob0t/morphe-patches/releases/tag/v1.15.4)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;25 patches total
+> **[v1.15.5-dev.3](https://github.com/xob0t/morphe-patches/releases/tag/v1.15.5-dev.3)**&nbsp;&nbsp;•&nbsp;&nbsp;`dev`&nbsp;&nbsp;•&nbsp;&nbsp;25 patches total
 <details open>
 <summary>📦 Avito&nbsp;&nbsp;•&nbsp;&nbsp;8 patches</summary>
 <br>
 
 **🎯 Supported versions:**
 
-| 239.1 | 238.5 | 238.0 | 237.5 | 236.6 | 236.1 | 235.5 | 235.1 | 234.5 | 234.0 | 233.5 | 233.1 | 232.0 | 231.5 | 231.0 | 230.5 | 230.0 | 229.1 |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 240.0 | 239.1 | 238.5 | 238.0 | 237.5 | 236.6 | 236.1 | 235.5 | 235.1 | 234.5 | 234.0 | 233.5 | 233.1 | 232.0 | 231.5 | 231.0 | 230.5 | 230.0 | 229.1 |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 
 | 💊&nbsp;Patch | 📜&nbsp;Description | ⚙️&nbsp;Options |
 |----------|----------------|-----------|
@@ -39,8 +39,8 @@ Personal Morphe patches for Android apps.
 
 **🎯 Supported versions:**
 
-| 8.8.1 | 8.7.1 | 8.7.0 | 8.6.0 | 8.4.2 | 8.3.0 | 8.2.3 | 8.2.1 | 8.1.0 | 8.0.0 | 7.40.1 | 7.39.0 |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 8.9.1 | 8.8.1 | 8.7.1 | 8.7.0 | 8.6.0 | 8.4.2 | 8.3.0 | 8.2.3 | 8.2.1 | 8.1.0 | 8.0.0 | 7.40.1 | 7.39.0 |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 
 | 💊&nbsp;Patch | 📜&nbsp;Description | ⚙️&nbsp;Options |
 |----------|----------------|-----------|
@@ -75,7 +75,7 @@ Personal Morphe patches for Android apps.
 
 | 💊&nbsp;Patch | 📜&nbsp;Description | ⚙️&nbsp;Options |
 |----------|----------------|-----------|
-| [Remove Wildberries ads](#remove-wildberries-ads) | Removes Wildberries home banners, grid banners, profile banners, promo headers, product recommendations, and lottery popups. | • Hide recommendation grids |
+| [Remove Wildberries ads](#remove-wildberries-ads) | Removes Wildberries banners, WB Brands/Resale/Travel promos, raffle badges, promo headers, product recommendations, and lottery popups. | • Hide recommendation grids |
 
 </details>
 

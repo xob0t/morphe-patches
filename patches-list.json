@@ -1,5 +1,5 @@
 {
-  "version": "1.15.4",
+  "version": "1.15.5-dev.3",
   "patches": [
     {
       "name": "AMOLED dark theme",
@@ -15,6 +15,13 @@
           "appIconColor": "#00AAFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
             {
               "version": "239.1",
               "versionCode": 3684,
@@ -164,6 +171,13 @@
           "signatures": null,
           "targets": [
             {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
+            {
               "version": "239.1",
               "versionCode": 3684,
               "isExperimental": false,
@@ -308,6 +322,13 @@
           "appIconColor": "#FFDD2D",
           "signatures": null,
           "targets": [
+            {
+              "version": "8.9.1",
+              "versionCode": 13626,
+              "isExperimental": false,
+              "minSdk": 29,
+              "description": null
+            },
             {
               "version": "8.8.1",
               "versionCode": 13526,
@@ -486,6 +507,13 @@
           "signatures": null,
           "targets": [
             {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
+            {
               "version": "239.1",
               "versionCode": 3684,
               "isExperimental": false,
@@ -632,6 +660,13 @@
           "appIconColor": "#00AAFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
             {
               "version": "239.1",
               "versionCode": 3684,
@@ -780,6 +815,13 @@
           "signatures": null,
           "targets": [
             {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
+            {
               "version": "239.1",
               "versionCode": 3684,
               "isExperimental": false,
@@ -926,6 +968,13 @@
           "appIconColor": "#00AAFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
             {
               "version": "239.1",
               "versionCode": 3684,
@@ -1280,6 +1329,13 @@
           "signatures": null,
           "targets": [
             {
+              "version": "8.9.1",
+              "versionCode": 13626,
+              "isExperimental": false,
+              "minSdk": 29,
+              "description": null
+            },
+            {
               "version": "8.8.1",
               "versionCode": 13526,
               "isExperimental": false,
@@ -1370,7 +1426,7 @@
     },
     {
       "name": "Remove Wildberries ads",
-      "description": "Removes Wildberries home banners, grid banners, profile banners, promo headers, product recommendations, and lottery popups.",
+      "description": "Removes Wildberries banners, WB Brands/Resale/Travel promos, raffle badges, promo headers, product recommendations, and lottery popups.",
       "default": true,
       "dependencies": [],
       "compatiblePackages": [
@@ -1722,6 +1778,13 @@
           "signatures": null,
           "targets": [
             {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
+            {
               "version": "239.1",
               "versionCode": 3684,
               "isExperimental": false,
@@ -1900,6 +1963,13 @@
           "appIconColor": "#00AAFF",
           "signatures": null,
           "targets": [
+            {
+              "version": "240.0",
+              "versionCode": 3695,
+              "isExperimental": false,
+              "minSdk": 28,
+              "description": null
+            },
             {
               "version": "239.1",
               "versionCode": 3684,
