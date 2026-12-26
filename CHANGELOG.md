@@ -1,3 +1,11 @@
+## [1.15.5](https://github.com/xob0t/morphe-patches/compare/v1.15.4...v1.15.5) (2026-12-26)
+
+### 🐛 Bug Fixes
+
+* **avito:** support version 240.0 ([#218](https://github.com/xob0t/morphe-patches/issues/218)) ([2728f10](https://github.com/xob0t/morphe-patches/commit/2728f10977a87960dd5a4a86e443eb6a177fa218))
+* **tbank:** support the 8.9.1 shopping and offer layouts ([#219](https://github.com/xob0t/morphe-patches/issues/219)) ([6926d7b](https://github.com/xob0t/morphe-patches/commit/6926d7b7c4019e8fbb6eedbc86145a5b8672c912))
+* **wildberries:** remove raffle badges, Brands, Resale, and Travel promos ([#216](https://github.com/xob0t/morphe-patches/issues/216)) ([47474dd](https://github.com/xob0t/morphe-patches/commit/47474dda56a8090fc8e3af1553920439653df942))
+
 ## [1.15.5-dev.3](https://github.com/xob0t/morphe-patches/compare/v1.15.5-dev.2...v1.15.5-dev.3) (2026-12-26)
 
 ### 🐛 Bug Fixes
