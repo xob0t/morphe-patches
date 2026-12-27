@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-27T17:56:56",
-  "description": "## [1.16.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.16.0-dev.1...v1.16.0-dev.2) (2026-12-27)\n\n### ✨ New Features\n\n* **avito:** hide ad and promo suggestions in search ([#222](https://github.com/xob0t/morphe-patches/issues/222)) ([1c6efd0](https://github.com/xob0t/morphe-patches/commit/1c6efd05fb03006c37ce82b49071502df67c2de8))",
-  "download_url": "https://github.com/xob0t/morphe-patches/releases/download/v1.16.0-dev.2/patches-1.16.0-dev.2.mpp",
+  "created_at": "2026-12-27T19:36:06",
+  "description": "## [1.16.1-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.16.0...v1.16.1-dev.1) (2026-12-27)\n\n### 🐛 Bug Fixes\n\n* **avito:** parse Beduin v2 item cards when fetching seller IDs ([#223](https://github.com/xob0t/morphe-patches/issues/223)) ([ab284db](https://github.com/xob0t/morphe-patches/commit/ab284db9513dd2d3f3d82e0365f2b6ef4668b561))",
+  "download_url": "https://github.com/xob0t/morphe-patches/releases/download/v1.16.1-dev.1/patches-1.16.1-dev.1.mpp",
   "signature_download_url": "",
-  "version": "1.16.0-dev.2"
+  "version": "1.16.1-dev.1"
 }

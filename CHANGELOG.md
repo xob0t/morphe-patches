@@ -1,3 +1,9 @@
+## [1.16.1-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.16.0...v1.16.1-dev.1) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **avito:** parse Beduin v2 item cards when fetching seller IDs ([#223](https://github.com/xob0t/morphe-patches/issues/223)) ([ab284db](https://github.com/xob0t/morphe-patches/commit/ab284db9513dd2d3f3d82e0365f2b6ef4668b561))
+
 ## [1.16.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.16.0-dev.1...v1.16.0-dev.2) (2026-12-27)
 
 ### ✨ New Features
