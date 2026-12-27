@@ -409,9 +409,10 @@ public final class Blacklist {
     }
 
     /**
-     * Whether any non-name seller block exists. Background viewport fetching
-     * stays idle while this is false so browsing with an empty seller blacklist
-     * makes zero extra requests.
+     * Whether any real hex {@code userKey} seller block exists (excluding
+     * synthetic {@code seller_name:*}, {@code brand:*}, and {@code job_employer*}
+     * keys). Background viewport fetching stays idle while this is false so
+     * browsing without real seller-ID blocks makes zero extra requests.
      */
     public static boolean hasRealSellerBlocks() {
         Boolean cached = hasRealSellerBlocksCache;
@@ -422,7 +423,7 @@ public final class Blacklist {
         synchronized (LOCK) {
             boolean found = false;
             for (String key : blockedSellers) {
-                if (key != null && !key.isEmpty() && !isSellerNameKey(key)) {
+                if (SellerIdFetcher.isHexUserKey(key)) {
                     found = true;
                     break;
                 }
@@ -647,16 +648,22 @@ public final class Blacklist {
 
     public static boolean removeSeller(String userKey) {
         ensureLoaded();
+        boolean removed;
         synchronized (LOCK) {
             if (blockedSellers.remove(userKey)) {
                 sellerLabels.remove(userKey);
                 sellerLinks.remove(userKey);
                 sellerTimes.remove(userKey);
                 persist();
-                return true;
+                removed = true;
+            } else {
+                removed = false;
             }
-            return false;
         }
+        if (removed && !hasRealSellerBlocks()) {
+            SellerIdFetcher.clearQueue();
+        }
+        return removed;
     }
 
     public static void clear() {
@@ -672,6 +679,7 @@ public final class Blacklist {
             sellerTimes.clear();
             persist();
         }
+        SellerIdFetcher.clearQueue();
     }
 
     /** Clears only blocked offers (adverts), leaving blocked sellers intact. */
@@ -695,6 +703,7 @@ public final class Blacklist {
             sellerTimes.clear();
             persist();
         }
+        SellerIdFetcher.clearQueue();
     }
 
     // ---------------------------------------------------------------------
@@ -829,10 +838,14 @@ public final class Blacklist {
      */
     public static void onBindAdvert(Object presenter, Object viewHolder, int position, Object item) {
         onBindAdvert(viewHolder, item, false);
-        if (presenter != null && viewHolder != null && item != null && isBlockableListingItem(item)) {
+        if (isSellerIdFetchEnabled()
+                && presenter != null
+                && viewHolder != null
+                && item != null
+                && isBlockableListingItem(item)) {
             android.view.View root = itemViewOf(viewHolder);
             if (root != null) {
-                attachViewportWatcher(root, presenter, null);
+                ViewportSellerWatcher.attach(root, presenter, null);
             }
         }
     }
@@ -1166,7 +1179,7 @@ public final class Blacklist {
                     putSellerLabel(userKey, sellerNameFinal);
                     putSellerLink(userKey, itemLinkOf(item));
                     collapseMatching(false, userKey);
-                    triggerActiveViewportScan();
+                    ViewportSellerWatcher.triggerActiveScan();
                     String who = isBlank(sellerNameFinal) ? "Продавец" : sellerNameFinal;
                     undoBar(root, who + " скрыт", "common_ic_block_user_24",
                             new Runnable() {
@@ -1178,14 +1191,36 @@ public final class Blacklist {
                             });
                 }
             });
-        } else if (isSellerIdFetchEnabled() && !isBlank(offerId)) {
+        } else if (isSellerIdFetchEnabled() && !isBlank(offerId) && isAllDigits(offerId)) {
             labels.add("Скрыть все объявления продавца");
             actions.add(new Runnable() {
                 @Override
                 public void run() {
+                    if (!resolvingSellerOffers.add(offerId)) {
+                        return;
+                    }
+                    if (SellerIdFetcher.getCached(offerId) == null) {
+                        try {
+                            android.widget.Toast.makeText(
+                                    dialogCtx,
+                                    "Получение ID продавца…",
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    final java.lang.ref.WeakReference<android.content.Context> ctxRef =
+                            new java.lang.ref.WeakReference<>(dialogCtx);
+                    final java.lang.ref.WeakReference<android.view.View> rootRef =
+                            new java.lang.ref.WeakReference<>(root);
                     SellerIdFetcher.resolveSingle(offerId, new SellerIdFetcher.SingleCallback() {
                         @Override
                         public void onResult(SellerIdFetcher.SellerIdentity identity) {
+                            resolvingSellerOffers.remove(offerId);
+                            android.content.Context liveCtx = ctxRef.get();
+                            android.view.View liveRoot = rootRef.get();
+                            boolean uiAlive = isUiContextAlive(liveCtx)
+                                    && liveRoot != null
+                                    && liveRoot.isAttachedToWindow();
                             if (identity != null && !isBlank(identity.userKey)) {
                                 final String fetchedKey = identity.userKey;
                                 final String fetchedName = !isBlank(identity.sellerName)
@@ -1195,22 +1230,27 @@ public final class Blacklist {
                                 putSellerLabel(fetchedKey, fetchedName);
                                 putSellerLink(fetchedKey, itemLinkOf(item));
                                 collapseMatching(false, fetchedKey);
-                                triggerActiveViewportScan();
-                                String who = isBlank(fetchedName) ? "Продавец" : fetchedName;
-                                undoBar(root, who + " скрыт", "common_ic_block_user_24",
-                                        new Runnable() {
-                                            @Override
-                                            public void run() {
-                                                removeSeller(fetchedKey);
-                                                restoreMatching(false, fetchedKey);
-                                            }
-                                        });
+                                ViewportSellerWatcher.triggerActiveScan();
+                                if (uiAlive) {
+                                    String who = isBlank(fetchedName) ? "Продавец" : fetchedName;
+                                    undoBar(liveRoot, who + " скрыт", "common_ic_block_user_24",
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    removeSeller(fetchedKey);
+                                                    restoreMatching(false, fetchedKey);
+                                                }
+                                            });
+                                }
+                            } else if (!uiAlive) {
+                                // User navigated away while resolving; do not pop a stale
+                                // confirmation dialog or silently fall back to name blocking.
                             } else if (blockByNameFlow != null) {
                                 blockByNameFlow.run();
                             } else {
                                 try {
                                     android.widget.Toast.makeText(
-                                            dialogCtx,
+                                            liveCtx,
                                             "Не удалось получить ID продавца",
                                             android.widget.Toast.LENGTH_SHORT).show();
                                 } catch (Throwable ignored) {
@@ -1406,7 +1446,7 @@ public final class Blacklist {
      * fallback below. The item's plain long {@code getId()} remains deliberately
      * unused for non-job adverts: on regular tiles it is an internal hash-like id.
      */
-    private static String offerIdOf(Object item) {
+    static String offerIdOf(Object item) {
         String stringId = callString(item, "getStringId");
         if (stringId != null && !stringId.isEmpty() && isAllDigits(stringId)) {
             return stringId;
@@ -1434,7 +1474,7 @@ public final class Blacklist {
         return null;
     }
 
-    private static boolean isBlockableListingItem(Object item) {
+    static boolean isBlockableListingItem(Object item) {
         if (item == null) {
             return false;
         }
@@ -1537,7 +1577,7 @@ public final class Blacklist {
         if (!isBlank(key)) {
             return key;
         }
-        return SellerIdFetcher.getCachedUserKey(offerId);
+        return isSellerIdFetchEnabled() ? SellerIdFetcher.getCachedUserKey(offerId) : null;
     }
 
     private static String seenSellerNameFor(Object item) {
@@ -1552,9 +1592,11 @@ public final class Blacklist {
                 return name;
             }
         }
-        String cachedName = SellerIdFetcher.getCachedSellerName(offerId);
-        if (!isBlank(cachedName)) {
-            return cachedName;
+        if (isSellerIdFetchEnabled()) {
+            String cachedName = SellerIdFetcher.getCachedSellerName(offerId);
+            if (!isBlank(cachedName)) {
+                return cachedName;
+            }
         }
         return seenAliasSellerNameFor(jobEmployerNameOf(item));
     }
@@ -1602,7 +1644,7 @@ public final class Blacklist {
             }
             trimSeenSellerCache();
         }
-        if (SellerIdFetcher.isHexUserKey(key)) {
+        if (isSellerIdFetchEnabled() && SellerIdFetcher.isHexUserKey(key)) {
             SellerIdFetcher.remember(offerId, key, label);
         }
     }
@@ -2351,7 +2393,9 @@ public final class Blacklist {
         try {
             if (adapter != null) {
                 beduinLists.put(adapter, components);
-                scheduleBeduinViewportScan(adapter);
+                if (isSellerIdFetchEnabled()) {
+                    ViewportSellerWatcher.scheduleBeduinScan(adapter);
+                }
             }
             if (offerCount() == 0 && sellerCount() == 0) {
                 return components;
@@ -2559,7 +2603,7 @@ public final class Blacklist {
         synchronized (LOCK) {
             seenKey = seenOfferSellerKeys.get(advert.id);
         }
-        if (isBlank(seenKey)) {
+        if (isBlank(seenKey) && isSellerIdFetchEnabled()) {
             seenKey = SellerIdFetcher.getCachedUserKey(advert.id);
         }
         if (!isBlank(seenKey) && isSellerBlocked(seenKey)) {
@@ -2587,9 +2631,11 @@ public final class Blacklist {
                 return;
             }
             onBindAdvert(viewHolder, advert);
-            android.view.View root = viewHolder == null ? null : itemViewOf(viewHolder);
-            if (root != null && adapter != null) {
-                attachViewportWatcher(root, null, adapter);
+            if (isSellerIdFetchEnabled() && adapter != null) {
+                android.view.View root = viewHolder == null ? null : itemViewOf(viewHolder);
+                if (root != null) {
+                    ViewportSellerWatcher.attach(root, null, adapter);
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -2604,7 +2650,7 @@ public final class Blacklist {
             }
             entries = new ArrayList<>(beduinLists.entrySet());
         }
-        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+        ViewportSellerWatcher.mainHandler().post(new Runnable() {
             @Override
             public void run() {
                 for (java.util.Map.Entry<Object, List<?>> entry : entries) {
@@ -2655,7 +2701,7 @@ public final class Blacklist {
      * so the element is located by shape: a map keyed by {@code "itemSnippet"}.
      * Returns null for non-advert components.
      */
-    private static BeduinAdvertItem beduinAdvertOf(Object component) {
+    static BeduinAdvertItem beduinAdvertOf(Object component) {
         java.util.Map<?, ?> snippet = beduinSnippetOf(component);
         if (snippet == null) {
             return null;
@@ -2674,7 +2720,9 @@ public final class Blacklist {
         String sellerKey = beduinSellerUserKey(seller);
         if (!isBlank(sellerKey)) {
             rememberResolvedSeller(id, sellerKey, sellerName);
-            SellerIdFetcher.remember(id, sellerKey, sellerName);
+            if (isSellerIdFetchEnabled()) {
+                SellerIdFetcher.remember(id, sellerKey, sellerName);
+            }
         }
         return new BeduinAdvertItem(
                 id,
@@ -2682,6 +2730,11 @@ public final class Blacklist {
                 item == null ? null : beduinString(item.get("uri")),
                 sellerKey,
                 sellerName);
+    }
+
+    static int beduinListSize(Object adapter) {
+        List<?> list = adapter == null ? null : beduinLists.get(adapter);
+        return list == null ? 0 : list.size();
     }
 
     /**
@@ -2710,26 +2763,24 @@ public final class Blacklist {
     }
 
     // ---------------------------------------------------------------------
-    // Viewport-windowed seller-ID resolution (visible screen + N rows below)
+    // Viewport-windowed seller-ID resolution callbacks & helpers
     // ---------------------------------------------------------------------
 
-    private static final int VIEWPORT_WATCHER_TAG = 0x6D6F5276;
-    private static final long VIEWPORT_SCAN_DEBOUNCE_MS = 280L;
     private static final long RESOLVED_HIDE_COALESCE_MS = 120L;
-
-    private static final java.util.Map<Object, java.lang.ref.WeakReference<ViewportWatcher>>
-            beduinWatchers = java.util.Collections.synchronizedMap(
-                    new java.util.WeakHashMap<Object, java.lang.ref.WeakReference<ViewportWatcher>>());
-    private static volatile java.lang.ref.WeakReference<ViewportWatcher> lastActiveWatcher;
-    private static volatile android.os.Handler viewportHandler;
     private static final java.util.concurrent.atomic.AtomicBoolean resolvedHideScheduled =
             new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final Set<String> resolvingSellerOffers =
+            Collections.synchronizedSet(new java.util.HashSet<String>());
 
-    private static synchronized android.os.Handler viewportHandler() {
-        if (viewportHandler == null) {
-            viewportHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static boolean isUiContextAlive(android.content.Context ctx) {
+        if (ctx == null) {
+            return false;
         }
-        return viewportHandler;
+        if (ctx instanceof android.app.Activity) {
+            android.app.Activity act = (android.app.Activity) ctx;
+            return !act.isFinishing() && !act.isDestroyed();
+        }
+        return true;
     }
 
     /**
@@ -2746,8 +2797,21 @@ public final class Blacklist {
             return;
         }
         putSellerLabel(userKey, sellerName);
+        scheduleHideNewlyBlockedTiles();
+    }
+
+    /**
+     * Called on the disk executor after the persistent seller-ID cache finishes
+     * loading asynchronously, so cold-start feeds hide any tiles whose cached
+     * seller is already blocked without blocking the UI thread.
+     */
+    static void onDiskCacheLoaded() {
+        scheduleHideNewlyBlockedTiles();
+    }
+
+    private static void scheduleHideNewlyBlockedTiles() {
         if (resolvedHideScheduled.compareAndSet(false, true)) {
-            viewportHandler().postDelayed(new Runnable() {
+            ViewportSellerWatcher.mainHandler().postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     resolvedHideScheduled.set(false);
@@ -2778,224 +2842,12 @@ public final class Blacklist {
         }
     }
 
-    private static void triggerActiveViewportScan() {
-        java.lang.ref.WeakReference<ViewportWatcher> ref = lastActiveWatcher;
-        ViewportWatcher watcher = ref == null ? null : ref.get();
-        if (watcher != null) {
-            watcher.scheduleScan();
-        }
-    }
-
-    private static void scheduleBeduinViewportScan(Object adapter) {
-        if (adapter == null) {
-            return;
-        }
-        java.lang.ref.WeakReference<ViewportWatcher> ref = beduinWatchers.get(adapter);
-        ViewportWatcher watcher = ref == null ? null : ref.get();
-        if (watcher != null) {
-            watcher.scheduleScan();
-        }
-    }
-
-    private static void attachViewportWatcher(
-            final android.view.View itemView,
-            final Object konveyorPresenter,
-            final Object beduinAdapter) {
-        if (itemView == null) {
-            return;
-        }
-        android.view.ViewGroup rv = findEnclosingRecyclerView(itemView);
-        if (rv != null) {
-            registerViewportWatcher(rv, konveyorPresenter, beduinAdapter);
-            return;
-        }
-        // RecyclerView commonly calls onBindViewHolder before attaching itemView.
-        itemView.post(new Runnable() {
-            @Override
-            public void run() {
-                android.view.ViewGroup parentRv = findEnclosingRecyclerView(itemView);
-                if (parentRv != null) {
-                    registerViewportWatcher(parentRv, konveyorPresenter, beduinAdapter);
-                }
-            }
-        });
-    }
-
-    private static android.view.ViewGroup findEnclosingRecyclerView(android.view.View view) {
-        android.view.ViewParent parent = view.getParent();
-        int depth = 0;
-        while (parent != null && depth++ < 4) {
-            if (parent instanceof android.view.ViewGroup
-                    && isRecyclerViewClass(parent.getClass())) {
-                return (android.view.ViewGroup) parent;
-            }
-            parent = parent.getParent();
-        }
-        return null;
-    }
-
-    private static boolean isRecyclerViewClass(Class<?> cls) {
-        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
-            if ("androidx.recyclerview.widget.RecyclerView".equals(c.getName())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static void registerViewportWatcher(
-            android.view.ViewGroup recyclerView,
-            Object konveyorPresenter,
-            Object beduinAdapter) {
-        Object existing = recyclerView.getTag(VIEWPORT_WATCHER_TAG);
-        ViewportWatcher watcher;
-        if (existing instanceof ViewportWatcher) {
-            watcher = (ViewportWatcher) existing;
-            watcher.updateSource(konveyorPresenter, beduinAdapter);
-        } else {
-            watcher = new ViewportWatcher(recyclerView, konveyorPresenter, beduinAdapter);
-            recyclerView.setTag(VIEWPORT_WATCHER_TAG, watcher);
-            try {
-                recyclerView.getViewTreeObserver().addOnScrollChangedListener(watcher);
-            } catch (Throwable ignored) {
-            }
-        }
-        if (beduinAdapter != null) {
-            beduinWatchers.put(beduinAdapter, new java.lang.ref.WeakReference<>(watcher));
-        }
-        lastActiveWatcher = new java.lang.ref.WeakReference<>(watcher);
-        if (isSellerIdFetchEnabled() && hasRealSellerBlocks()) {
-            watcher.scheduleScan();
-        }
-    }
-
     public static void onSellerIdFetchSettingChanged(boolean enabled) {
-        if (!enabled) {
-            SellerIdFetcher.clearQueue();
-        } else {
-            triggerActiveViewportScan();
-        }
+        ViewportSellerWatcher.onSettingChanged(enabled);
     }
 
-    /**
-     * Watches a feed RecyclerView and, after scrolling settles, extracts ONLY
-     * the missing-seller-ID offer IDs currently visible on screen plus N
-     * lookahead rows below, forwarding them to {@link SellerIdFetcher}.
-     */
-    private static final class ViewportWatcher
-            implements android.view.ViewTreeObserver.OnScrollChangedListener, Runnable {
-        private final java.lang.ref.WeakReference<android.view.ViewGroup> recyclerRef;
-        private java.lang.ref.WeakReference<Object> konveyorPresenterRef;
-        private java.lang.ref.WeakReference<Object> beduinAdapterRef;
-
-        ViewportWatcher(
-                android.view.ViewGroup recyclerView,
-                Object konveyorPresenter,
-                Object beduinAdapter) {
-            this.recyclerRef = new java.lang.ref.WeakReference<>(recyclerView);
-            updateSource(konveyorPresenter, beduinAdapter);
-        }
-
-        void updateSource(Object konveyorPresenter, Object beduinAdapter) {
-            if (konveyorPresenter != null) {
-                this.konveyorPresenterRef = new java.lang.ref.WeakReference<>(konveyorPresenter);
-            }
-            if (beduinAdapter != null) {
-                this.beduinAdapterRef = new java.lang.ref.WeakReference<>(beduinAdapter);
-            }
-        }
-
-        @Override
-        public void onScrollChanged() {
-            if (!isSellerIdFetchEnabled() || !hasRealSellerBlocks()) {
-                return;
-            }
-            android.view.ViewGroup rv = recyclerRef.get();
-            if (rv == null || !rv.isShown()) {
-                return;
-            }
-            scheduleScan();
-        }
-
-        void scheduleScan() {
-            android.os.Handler h = viewportHandler();
-            h.removeCallbacks(this);
-            h.postDelayed(this, VIEWPORT_SCAN_DEBOUNCE_MS);
-        }
-
-        @Override
-        public void run() {
-            try {
-                android.view.ViewGroup rv = recyclerRef.get();
-                if (rv == null || !rv.isShown()) {
-                    return;
-                }
-                if (!isSellerIdFetchEnabled()
-                        || !hasRealSellerBlocks()
-                        || SellerIdFetcher.isCoolingDown()) {
-                    SellerIdFetcher.clearQueue();
-                    return;
-                }
-                Object beduinAdapter = beduinAdapterRef == null ? null : beduinAdapterRef.get();
-                Object presenter = konveyorPresenterRef == null ? null : konveyorPresenterRef.get();
-                if (beduinAdapter == null && presenter == null) {
-                    return;
-                }
-                int itemCount = adapterItemCount(rv, beduinAdapter, presenter);
-                if (itemCount <= 0) {
-                    return;
-                }
-                int[] rangeAndSpan = visibleRangeAndSpan(rv, itemCount);
-                int firstVisible = rangeAndSpan[0];
-                int lastVisible = rangeAndSpan[1];
-                int span = rangeAndSpan[2];
-                if (firstVisible < 0 || lastVisible < firstVisible) {
-                    return;
-                }
-                int lookaheadRows = sellerIdFetchLookaheadRows();
-                int lookaheadAdvertsTarget = lookaheadRows * span;
-                int maxScanPos = Math.min(itemCount - 1, lastVisible + lookaheadAdvertsTarget + 16);
-
-                List<String> missingIds = new ArrayList<>();
-                int lookaheadAdvertsSeen = 0;
-                for (int pos = firstVisible; pos <= maxScanPos; pos++) {
-                    if (pos > lastVisible && lookaheadAdvertsSeen >= lookaheadAdvertsTarget) {
-                        break;
-                    }
-                    Object item = itemAtPosition(beduinAdapter, presenter, pos);
-                    if (item == null) {
-                        continue;
-                    }
-                    if (beduinAdapter != null) {
-                        BeduinAdvertItem adv = beduinAdvertOf(item);
-                        if (adv == null) {
-                            continue;
-                        }
-                        if (pos > lastVisible) {
-                            lookaheadAdvertsSeen++;
-                        }
-                        if (needsSellerIdFetch(adv.id, adv.seller.getUserKey(), adv.seller.displayName)) {
-                            missingIds.add(adv.id);
-                        }
-                    } else {
-                        if (!isBlockableListingItem(item)) {
-                            continue;
-                        }
-                        if (pos > lastVisible) {
-                            lookaheadAdvertsSeen++;
-                        }
-                        String offerId = offerIdOf(item);
-                        String directKey = directSellerUserKeyOnly(item);
-                        String sellerName = sellerNameForBlocking(item);
-                        if (needsSellerIdFetch(offerId, directKey, sellerName)) {
-                            missingIds.add(offerId);
-                        }
-                    }
-                }
-                SellerIdFetcher.updateWindow(missingIds);
-            } catch (Throwable ignored) {
-            }
-        }
+    public static void onSellerIdFetchLookaheadChanged() {
+        ViewportSellerWatcher.onLookaheadChanged();
     }
 
     /**
@@ -3003,7 +2855,7 @@ public final class Blacklist {
      * it has a numeric offerId, is not already blocked by offerId or name,
      * has no seller key in the feed item itself, and is not already cached.
      */
-    private static boolean needsSellerIdFetch(String offerId, String directKey, String sellerName) {
+    static boolean needsSellerIdFetch(String offerId, String directKey, String sellerName) {
         if (isBlank(offerId) || !isAllDigits(offerId)) {
             return false;
         }
@@ -3025,7 +2877,7 @@ public final class Blacklist {
     }
 
     /** Reads only the seller key carried directly on a feed item (no cache/fallback). */
-    private static String directSellerUserKeyOnly(Object item) {
+    static String directSellerUserKeyOnly(Object item) {
         Object seller = sellerObjectOf(item);
         if (seller == null) {
             return null;
@@ -3036,143 +2888,6 @@ public final class Blacklist {
         }
         key = parseField(String.valueOf(seller), "userKey=");
         return isBlank(key) ? null : key;
-    }
-
-    private static int adapterItemCount(
-            android.view.ViewGroup rv, Object beduinAdapter, Object presenter) {
-        if (beduinAdapter != null) {
-            try {
-                Object count = beduinAdapter.getClass().getMethod("getItemCount").invoke(beduinAdapter);
-                if (count instanceof Integer) {
-                    return (Integer) count;
-                }
-            } catch (Throwable ignored) {
-            }
-            List<?> list = beduinLists.get(beduinAdapter);
-            return list == null ? 0 : list.size();
-        }
-        try {
-            Object adapter = rv.getClass().getMethod("getAdapter").invoke(rv);
-            if (adapter != null) {
-                Object count = adapter.getClass().getMethod("getItemCount").invoke(adapter);
-                if (count instanceof Integer) {
-                    return (Integer) count;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        if (presenter != null) {
-            try {
-                Object count = presenter.getClass().getMethod("getCount").invoke(presenter);
-                if (count instanceof Integer) {
-                    return (Integer) count;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return 0;
-    }
-
-    private static Object itemAtPosition(Object beduinAdapter, Object presenter, int pos) {
-        if (beduinAdapter != null) {
-            return beduinItemAt(beduinAdapter, pos);
-        }
-        if (presenter == null || pos < 0) {
-            return null;
-        }
-        try {
-            return presenter.getClass().getMethod("getItem", int.class).invoke(presenter, pos);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    /** Returns {firstVisiblePos, lastVisiblePos, spanCount} for any RecyclerView LayoutManager. */
-    private static int[] visibleRangeAndSpan(android.view.ViewGroup rv, int itemCount) {
-        int first = -1;
-        int last = -1;
-        int span = 2;
-        try {
-            Object lm = rv.getClass().getMethod("getLayoutManager").invoke(rv);
-            if (lm != null) {
-                try {
-                    Object s = lm.getClass().getMethod("getSpanCount").invoke(lm);
-                    if (s instanceof Integer && (Integer) s > 0) {
-                        span = (Integer) s;
-                    }
-                } catch (Throwable ignored) {
-                    span = 1;
-                }
-                try {
-                    Object f = lm.getClass().getMethod("findFirstVisibleItemPosition").invoke(lm);
-                    Object l = lm.getClass().getMethod("findLastVisibleItemPosition").invoke(lm);
-                    if (f instanceof Integer && l instanceof Integer) {
-                        first = (Integer) f;
-                        last = (Integer) l;
-                    }
-                } catch (Throwable ignored) {
-                    try {
-                        int[] fs = (int[]) lm.getClass()
-                                .getMethod("findFirstVisibleItemPositions", int[].class)
-                                .invoke(lm, (Object) null);
-                        int[] ls = (int[]) lm.getClass()
-                                .getMethod("findLastVisibleItemPositions", int[].class)
-                                .invoke(lm, (Object) null);
-                        if (fs != null && ls != null) {
-                            int min = Integer.MAX_VALUE;
-                            int max = -1;
-                            for (int v : fs) {
-                                if (v >= 0 && v < min) {
-                                    min = v;
-                                }
-                            }
-                            for (int v : ls) {
-                                if (v >= 0 && v > max) {
-                                    max = v;
-                                }
-                            }
-                            if (min != Integer.MAX_VALUE && max >= min) {
-                                first = min;
-                                last = max;
-                            }
-                        }
-                    } catch (Throwable ignored2) {
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        if (first < 0 || last < first) {
-            try {
-                java.lang.reflect.Method posMethod =
-                        rv.getClass().getMethod("getChildAdapterPosition", android.view.View.class);
-                int min = Integer.MAX_VALUE;
-                int max = -1;
-                for (int i = 0; i < rv.getChildCount(); i++) {
-                    Object p = posMethod.invoke(rv, rv.getChildAt(i));
-                    if (p instanceof Integer) {
-                        int val = (Integer) p;
-                        if (val >= 0) {
-                            if (val < min) min = val;
-                            if (val > max) max = val;
-                        }
-                    }
-                }
-                if (min != Integer.MAX_VALUE && max >= min) {
-                    first = min;
-                    last = max;
-                    span = 2;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        if (first >= itemCount) {
-            first = itemCount - 1;
-        }
-        if (last >= itemCount) {
-            last = itemCount - 1;
-        }
-        return new int[] {first, last, Math.max(1, span)};
     }
 
     /**
@@ -3741,6 +3456,7 @@ public final class Blacklist {
         }
 
         ensureLoaded();
+        int added;
         synchronized (LOCK) {
             if (replace) {
                 blockedOffers.clear();
@@ -3773,10 +3489,13 @@ public final class Blacklist {
                     sellerTimes.put(seller, now);
                 }
             }
-            int added = (blockedOffers.size() + blockedSellers.size()) - before;
+            added = (blockedOffers.size() + blockedSellers.size()) - before;
             persist();
-            return added;
         }
+        if (!hasRealSellerBlocks()) {
+            SellerIdFetcher.clearQueue();
+        }
+        return added;
     }
 
     private static void classifyKey(String key, Set<String> offers, Set<String> sellers) {

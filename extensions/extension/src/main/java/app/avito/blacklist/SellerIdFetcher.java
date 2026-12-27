@@ -11,11 +11,14 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -25,11 +28,14 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
@@ -44,10 +50,11 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>Only active when explicitly enabled in Morphe settings (off by default).</li>
  *   <li>Reuses Avito's own {@code OkHttpClient} (session, headers, TLS, HTTP/2 pool, zstd).</li>
- *   <li>Persistent disk + memory LRU cache ({@code offerId -> userKey}) so an offer is never
- *       fetched twice across scrolls, searches, or restarts.</li>
- *   <li>Viewport-windowed queue replacement: only offers currently on screen plus {@code N}
- *       lookahead rows stay queued; scrolled-past offers are dropped before starting.</li>
+ *   <li>Persistent disk + memory LRU cache ({@code offerId -> userKey}) loaded asynchronously
+ *       off the UI thread so an offer is never fetched twice across scrolls or restarts.</li>
+ *   <li>Per-RecyclerView viewport-windowed queue replacement: only offers currently on screen
+ *       plus {@code N} lookahead rows stay queued; scrolled-past offers are dropped before
+ *       starting, and nested carousels cannot clobber the main feed's window.</li>
  *   <li>Bounded concurrency (max 2 workers) + polite pacing (~220ms between starts).</li>
  *   <li>Persisted 429 / 439 / captcha circuit breaker (10-minute cooldown, fail-open).</li>
  * </ul>
@@ -59,8 +66,7 @@ public final class SellerIdFetcher {
     private static final String CACHE_FILE_NAME = "avito_blacklist_seller_cache.tsv";
     private static final String KEY_COOLDOWN_UNTIL = "seller_fetch_cooldown_until";
 
-    private static final int MEMORY_CACHE_LIMIT = 2048;
-    private static final int DISK_CACHE_LIMIT = 4000;
+    private static final int CACHE_LIMIT = 4000;
     private static final int NEGATIVE_CACHE_LIMIT = 512;
     private static final long NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000L;
 
@@ -70,13 +76,15 @@ public final class SellerIdFetcher {
     private static final long ERROR_BURST_COOLDOWN_MS = 60 * 1000L;
     private static final int ERROR_BURST_THRESHOLD = 3;
     private static final long CACHE_FLUSH_DELAY_MS = 3000L;
+    private static final long DISK_LOAD_WAIT_MS = 1500L;
+    private static final int MAX_PRIMARY_KEY_INSPECTIONS = 5;
 
     private static final Pattern USER_KEY_QUERY_PATTERN =
             Pattern.compile("[?&]userKey=([0-9a-fA-F]{16,64})");
     private static final Pattern USER_PROFILE_PATH_PATTERN =
             Pattern.compile("/user/([0-9a-fA-F]{16,64})(?:/|\\?|$)");
     private static final Pattern API_KEY_QUERY_PATTERN =
-            Pattern.compile("[?&]key=([^&]+)");
+            Pattern.compile("[?&]key=([^&#]+)");
 
     public static final class SellerIdentity {
         public final String userKey;
@@ -92,30 +100,61 @@ public final class SellerIdFetcher {
         void onResult(SellerIdentity identity);
     }
 
-    // --- Captured OkHttpClient & reflected handles ---
-    private static final ThreadLocal<Boolean> IN_OWN_CALL = new ThreadLocal<>();
-    private static volatile Object apiClient;
-    private static volatile boolean apiClientPrimary;
-    private static volatile String capturedApiKey;
-    private static volatile Method requestUrlMethod;
+    private static final class WindowEntry {
+        final WeakReference<Object> sourceRef;
+        final List<String> offerIds;
 
-    // --- Cache state ---
+        WindowEntry(Object sourceKey, List<String> offerIds) {
+            this.sourceRef = new WeakReference<>(sourceKey);
+            this.offerIds = offerIds;
+        }
+    }
+
+    // --- Captured OkHttpClient & cached public-API reflection handles ---
+    private static final ThreadLocal<Boolean> IN_OWN_CALL = new ThreadLocal<>();
+    private static final Object CLIENT_LOCK = new Object();
+    private static volatile boolean captureDone;
+    private static volatile Object apiClient;
+    private static boolean apiClientPrimary;
+    private static int primaryInspectCount;
+    private static volatile String capturedApiKey;
+
+    private static final Object OKHTTP_LOCK = new Object();
+    private static volatile boolean okHttpHandlesReady;
+    private static volatile Method requestUrlMethod;
+    private static Constructor<?> requestBuilderCtor;
+    private static Method requestBuilderUrlMethod;
+    private static Method requestBuilderBuildMethod;
+    private static Method clientNewCallMethod;
+    private static Method callExecuteMethod;
+    private static Method responseCodeMethod;
+    private static Method responseBodyMethod;
+    private static Method responseRequestMethod;
+    private static Method responseCloseMethod;
+    private static Method responseBodyStringMethod;
+
+    // --- Cache state (memory-only on UI thread, disk I/O serialized on diskExecutor) ---
     private static final Object CACHE_LOCK = new Object();
+    private static final Object DISK_LOCK = new Object();
     private static volatile boolean diskLoaded;
+    private static final AtomicBoolean diskLoadStarted = new AtomicBoolean(false);
+    private static final CountDownLatch diskLoadLatch = new CountDownLatch(1);
     private static final LinkedHashMap<String, SellerIdentity> cache =
             new LinkedHashMap<String, SellerIdentity>(128, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, SellerIdentity> eldest) {
-                    return size() > MEMORY_CACHE_LIMIT;
+                    return size() > CACHE_LIMIT;
                 }
             };
     private static final Map<String, Long> negativeCache = new HashMap<>();
     private static final AtomicBoolean flushScheduled = new AtomicBoolean(false);
 
-    // --- Queue & rate-limiting state ---
+    // --- Queue, per-source windows, in-flight coalescing & rate-limiting state ---
     private static final Object QUEUE_LOCK = new Object();
+    private static final List<WindowEntry> activeWindows = new ArrayList<>();
     private static final ArrayDeque<String> pendingQueue = new ArrayDeque<>();
     private static final Set<String> inFlight = new HashSet<>();
+    private static final Map<String, List<SingleCallback>> pendingSingleCallbacks = new HashMap<>();
     private static int activeWorkers = 0;
 
     private static final Object PACE_LOCK = new Object();
@@ -124,7 +163,9 @@ public final class SellerIdFetcher {
     private static final AtomicInteger consecutiveErrors = new AtomicInteger(0);
     private static volatile long cooldownUntilMs = -1L;
 
-    private static volatile ExecutorService executor;
+    private static volatile ExecutorService workerExecutor;
+    private static volatile ExecutorService singleExecutor;
+    private static volatile ExecutorService diskExecutor;
     private static volatile Handler mainHandler;
     private static volatile Context appContext;
 
@@ -140,19 +181,19 @@ public final class SellerIdFetcher {
      * Captures Avito's primary {@code app.avito.ru/api/} client so our card
      * fetches inherit Avito's real headers, {@code f} fingerprint, cookies,
      * TLS/HTTP2 stack, and zstd decompression transparently.
+     *
+     * <p>Once the primary client (and optional {@code key} query parameter, if
+     * present on the initial request URL) has been inspected, {@link #captureDone}
+     * flips to {@code true} and every subsequent call is a single volatile read.
      */
     public static void onNewCall(Object client, Object request) {
-        if (client == null || request == null || Boolean.TRUE.equals(IN_OWN_CALL.get())) {
-            return;
-        }
-        if (apiClientPrimary && capturedApiKey != null) {
+        if (captureDone || client == null || request == null || Boolean.TRUE.equals(IN_OWN_CALL.get())) {
             return;
         }
         try {
-            Method urlMethod = requestUrlMethod;
+            Method urlMethod = resolveRequestUrlMethod();
             if (urlMethod == null) {
-                urlMethod = request.getClass().getMethod("url");
-                requestUrlMethod = urlMethod;
+                return;
             }
             Object urlObj = urlMethod.invoke(request);
             if (urlObj == null) {
@@ -165,28 +206,88 @@ public final class SellerIdFetcher {
             if (url.contains("clickstream") || url.contains("telemetry") || url.contains("metrics")) {
                 return;
             }
-            if (capturedApiKey == null) {
-                Matcher keyMatcher = API_KEY_QUERY_PATTERN.matcher(url);
-                if (keyMatcher.find()) {
-                    capturedApiKey = keyMatcher.group(1);
-                }
-            }
             boolean isPrimary = url.contains("/api/11/items")
                     || url.contains("/api/3/main/items")
                     || url.contains("/api/1/card/items/")
                     || url.contains("/api/1/main/navigation");
-            if (isPrimary) {
-                apiClient = client;
-                apiClientPrimary = true;
-            } else if (apiClient == null) {
-                apiClient = client;
+            synchronized (CLIENT_LOCK) {
+                if (captureDone) {
+                    return;
+                }
+                if (isPrimary) {
+                    apiClient = client;
+                    apiClientPrimary = true;
+                    primaryInspectCount++;
+                    if (capturedApiKey == null) {
+                        Matcher keyMatcher = API_KEY_QUERY_PATTERN.matcher(url);
+                        if (keyMatcher.find()) {
+                            capturedApiKey = keyMatcher.group(1);
+                        }
+                    }
+                    if (capturedApiKey != null || primaryInspectCount >= MAX_PRIMARY_KEY_INSPECTIONS) {
+                        captureDone = true;
+                    }
+                } else if (!apiClientPrimary && apiClient == null) {
+                    apiClient = client;
+                }
             }
         } catch (Throwable ignored) {
         }
     }
 
+    private static Method resolveRequestUrlMethod() {
+        Method m = requestUrlMethod;
+        if (m != null) {
+            return m;
+        }
+        try {
+            Class<?> reqCls = Class.forName("okhttp3.Request");
+            m = reqCls.getMethod("url");
+            requestUrlMethod = m;
+            return m;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean ensureOkHttpHandles() {
+        if (okHttpHandlesReady) {
+            return true;
+        }
+        synchronized (OKHTTP_LOCK) {
+            if (okHttpHandlesReady) {
+                return true;
+            }
+            try {
+                Class<?> requestCls = Class.forName("okhttp3.Request");
+                Class<?> builderCls = Class.forName("okhttp3.Request$Builder");
+                Class<?> clientCls = Class.forName("okhttp3.OkHttpClient");
+                Class<?> callCls = Class.forName("okhttp3.Call");
+                Class<?> responseCls = Class.forName("okhttp3.Response");
+                Class<?> responseBodyCls = Class.forName("okhttp3.ResponseBody");
+
+                requestUrlMethod = requestCls.getMethod("url");
+                requestBuilderCtor = builderCls.getConstructor();
+                requestBuilderUrlMethod = builderCls.getMethod("url", String.class);
+                requestBuilderBuildMethod = builderCls.getMethod("build");
+                clientNewCallMethod = clientCls.getMethod("newCall", requestCls);
+                callExecuteMethod = callCls.getMethod("execute");
+                responseCodeMethod = responseCls.getMethod("code");
+                responseBodyMethod = responseCls.getMethod("body");
+                responseRequestMethod = responseCls.getMethod("request");
+                responseCloseMethod = responseCls.getMethod("close");
+                responseBodyStringMethod = responseBodyCls.getMethod("string");
+
+                okHttpHandlesReady = true;
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------
-    // Cache API
+    // Cache API (memory-only on callers; disk I/O runs asynchronously)
     // ---------------------------------------------------------------------
 
     /** Returns the cached seller {@code userKey} for {@code offerId}, or null. */
@@ -205,7 +306,7 @@ public final class SellerIdFetcher {
         if (offerId == null || offerId.isEmpty()) {
             return null;
         }
-        ensureDiskCacheLoaded();
+        ensureDiskCacheLoadedAsync();
         synchronized (CACHE_LOCK) {
             return cache.get(offerId);
         }
@@ -215,24 +316,25 @@ public final class SellerIdFetcher {
      * Records a known {@code offerId -> (userKey, sellerName)} mapping in memory
      * and schedules an asynchronous disk flush. Called both from our own card
      * fetches and opportunistically when SERP or {@code AdvertDetails} already
-     * gave us the seller id for free.
+     * gave us the seller id for free while seller-ID fetching is enabled.
      */
     public static void remember(String offerId, String userKey, String sellerName) {
         if (offerId == null || offerId.isEmpty() || !isHexUserKey(userKey)) {
             return;
         }
-        ensureDiskCacheLoaded();
+        ensureDiskCacheLoadedAsync();
+        String normalizedKey = userKey.trim().toLowerCase(Locale.ROOT);
         String cleanName = sanitizeName(sellerName);
         boolean changed;
         synchronized (CACHE_LOCK) {
             SellerIdentity existing = cache.get(offerId);
-            if (existing != null && userKey.equals(existing.userKey)
+            if (existing != null && normalizedKey.equals(existing.userKey)
                     && (cleanName == null || cleanName.equals(existing.sellerName))) {
                 changed = false;
             } else {
                 String mergedName = cleanName != null ? cleanName
                         : (existing != null ? existing.sellerName : null);
-                cache.put(offerId, new SellerIdentity(userKey, mergedName));
+                cache.put(offerId, new SellerIdentity(normalizedKey, mergedName));
                 negativeCache.remove(offerId);
                 changed = true;
             }
@@ -263,132 +365,207 @@ public final class SellerIdFetcher {
         }
     }
 
-    private static boolean isNegativeCached(String offerId) {
-        synchronized (CACHE_LOCK) {
-            Long ts = negativeCache.get(offerId);
-            if (ts == null) {
-                return false;
-            }
-            if (System.currentTimeMillis() - ts >= NEGATIVE_CACHE_TTL_MS) {
-                negativeCache.remove(offerId);
-                return false;
-            }
-            return true;
-        }
-    }
-
     // ---------------------------------------------------------------------
     // Windowed background queue & on-demand single resolution
     // ---------------------------------------------------------------------
 
     /**
-     * Replaces the pending background fetch queue with {@code prioritizedOfferIds}
-     * (on-screen offers first, followed by lookahead rows below). Any previously
-     * queued offer that has since scrolled out of the window is dropped without
-     * making a request.
+     * Updates the pending viewport window for {@code sourceKey} (one per feed
+     * {@code RecyclerView}). Scrolled-past offers for that source are dropped
+     * before making a request, while other live sources (e.g. a main feed when
+     * a nested carousel reports an empty list) remain intact.
      */
-    public static void updateWindow(List<String> prioritizedOfferIds) {
+    public static void updateWindow(Object sourceKey, List<String> prioritizedOfferIds) {
+        if (sourceKey == null) {
+            return;
+        }
         if (prioritizedOfferIds == null || prioritizedOfferIds.isEmpty()) {
-            synchronized (QUEUE_LOCK) {
-                pendingQueue.clear();
-            }
+            removeWindow(sourceKey);
             return;
         }
         if (apiClient == null || isCoolingDown()) {
             return;
         }
-        ensureDiskCacheLoaded();
+        ensureDiskCacheLoadedAsync();
+        List<String> copy = new ArrayList<>(prioritizedOfferIds);
         int toSpawn = 0;
         synchronized (QUEUE_LOCK) {
-            pendingQueue.clear();
-            Set<String> added = new HashSet<>();
-            for (String offerId : prioritizedOfferIds) {
-                if (offerId == null || offerId.isEmpty() || !added.add(offerId)) {
-                    continue;
-                }
-                if (inFlight.contains(offerId)) {
-                    continue;
-                }
-                if (isCachedOrNegative(offerId)) {
-                    continue;
-                }
-                pendingQueue.addLast(offerId);
-            }
-            while (activeWorkers < MAX_CONCURRENCY && activeWorkers < pendingQueue.size()) {
+            removeWindowEntryLocked(sourceKey);
+            activeWindows.add(0, new WindowEntry(sourceKey, copy));
+            rebuildPendingQueueLocked();
+            while (activeWorkers < MAX_CONCURRENCY && toSpawn < pendingQueue.size()) {
                 activeWorkers++;
                 toSpawn++;
             }
         }
-        for (int i = 0; i < toSpawn; i++) {
-            executor().execute(new Runnable() {
-                @Override
-                public void run() {
-                    workerLoop();
-                }
-            });
+        spawnWorkers(toSpawn);
+    }
+
+    /** Removes a detached/empty source's window and rebuilds the pending queue. */
+    public static void removeWindow(Object sourceKey) {
+        if (sourceKey == null) {
+            return;
+        }
+        synchronized (QUEUE_LOCK) {
+            removeWindowEntryLocked(sourceKey);
+            rebuildPendingQueueLocked();
         }
     }
 
     /** Clears all pending background fetches (e.g. when the feature is toggled off). */
     public static void clearQueue() {
         synchronized (QUEUE_LOCK) {
+            activeWindows.clear();
             pendingQueue.clear();
+        }
+    }
+
+    private static void removeWindowEntryLocked(Object sourceKey) {
+        Iterator<WindowEntry> it = activeWindows.iterator();
+        while (it.hasNext()) {
+            Object existing = it.next().sourceRef.get();
+            if (existing == null || existing == sourceKey) {
+                it.remove();
+            }
+        }
+    }
+
+    private static void rebuildPendingQueueLocked() {
+        pendingQueue.clear();
+        Set<String> added = new HashSet<>();
+        Iterator<WindowEntry> it = activeWindows.iterator();
+        while (it.hasNext()) {
+            WindowEntry entry = it.next();
+            if (entry.sourceRef.get() == null) {
+                it.remove();
+                continue;
+            }
+            for (String offerId : entry.offerIds) {
+                if (!isNumericOfferId(offerId) || !added.add(offerId)) {
+                    continue;
+                }
+                if (inFlight.contains(offerId) || isCachedOrNegative(offerId)) {
+                    continue;
+                }
+                pendingQueue.addLast(offerId);
+            }
+        }
+    }
+
+    private static void spawnWorkers(int toSpawn) {
+        for (int i = 0; i < toSpawn; i++) {
+            try {
+                workerExecutor().execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        workerLoop();
+                    }
+                });
+            } catch (Throwable ignored) {
+                synchronized (QUEUE_LOCK) {
+                    activeWorkers--;
+                }
+            }
         }
     }
 
     /**
      * Resolves a single offer's seller identity on demand (used when the user
      * long-presses a tile whose feed omitted {@code userKey} and chooses to
-     * block the seller). Delivers the result (or null) on the main thread.
+     * block the seller). Coalesces with any in-flight fetch for the same
+     * {@code offerId} and delivers the result (or null) on the main thread.
      */
     public static void resolveSingle(final String offerId, final SingleCallback callback) {
         if (callback == null) {
             return;
         }
-        if (offerId == null || offerId.isEmpty()) {
-            postMain(new Runnable() {
-                @Override
-                public void run() {
-                    callback.onResult(null);
-                }
-            });
+        if (!isNumericOfferId(offerId)) {
+            postSingleResult(callback, null);
             return;
         }
         SellerIdentity cached = getCached(offerId);
         if (cached != null) {
-            final SellerIdentity hit = cached;
-            postMain(new Runnable() {
-                @Override
-                public void run() {
-                    callback.onResult(hit);
-                }
-            });
+            postSingleResult(callback, cached);
             return;
         }
         if (apiClient == null || isCoolingDown()) {
+            postSingleResult(callback, null);
+            return;
+        }
+        boolean shouldLaunch;
+        synchronized (QUEUE_LOCK) {
+            List<SingleCallback> waiters = pendingSingleCallbacks.get(offerId);
+            if (waiters == null) {
+                waiters = new ArrayList<>(1);
+                pendingSingleCallbacks.put(offerId, waiters);
+            }
+            waiters.add(callback);
+            if (inFlight.contains(offerId)) {
+                shouldLaunch = false;
+            } else {
+                inFlight.add(offerId);
+                pendingQueue.remove(offerId);
+                shouldLaunch = true;
+            }
+        }
+        if (!shouldLaunch) {
+            return;
+        }
+        try {
+            singleExecutor().execute(new Runnable() {
+                @Override
+                public void run() {
+                    SellerIdentity resolved = null;
+                    try {
+                        awaitDiskCacheLoaded();
+                        synchronized (CACHE_LOCK) {
+                            resolved = cache.get(offerId);
+                        }
+                        if (resolved == null) {
+                            resolved = fetchOne(offerId);
+                            if (resolved != null) {
+                                remember(offerId, resolved.userKey, resolved.sellerName);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        finishInFlightAndNotify(offerId, resolved);
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+            finishInFlightAndNotify(offerId, null);
+        }
+    }
+
+    private static void postSingleResult(final SingleCallback callback, final SellerIdentity result) {
+        postMain(new Runnable() {
+            @Override
+            public void run() {
+                callback.onResult(result);
+            }
+        });
+    }
+
+    private static void finishInFlightAndNotify(String offerId, final SellerIdentity result) {
+        final List<SingleCallback> waiters;
+        synchronized (QUEUE_LOCK) {
+            inFlight.remove(offerId);
+            waiters = pendingSingleCallbacks.remove(offerId);
+        }
+        if (waiters != null && !waiters.isEmpty()) {
             postMain(new Runnable() {
                 @Override
                 public void run() {
-                    callback.onResult(null);
+                    for (SingleCallback cb : waiters) {
+                        try {
+                            cb.onResult(result);
+                        } catch (Throwable ignored) {
+                        }
+                    }
                 }
             });
-            return;
         }
-        executor().execute(new Runnable() {
-            @Override
-            public void run() {
-                final SellerIdentity resolved = fetchOne(offerId);
-                if (resolved != null) {
-                    remember(offerId, resolved.userKey, resolved.sellerName);
-                }
-                postMain(new Runnable() {
-                    @Override
-                    public void run() {
-                        callback.onResult(resolved);
-                    }
-                });
-            }
-        });
     }
 
     private static boolean isCachedOrNegative(String offerId) {
@@ -408,53 +585,75 @@ public final class SellerIdFetcher {
     }
 
     private static void workerLoop() {
-        while (true) {
-            final String offerId;
-            synchronized (QUEUE_LOCK) {
-                if (isCoolingDown() || !Blacklist.isSellerIdFetchEnabled() || !Blacklist.hasRealSellerBlocks()) {
-                    pendingQueue.clear();
-                    activeWorkers--;
-                    return;
-                }
-                String next = null;
-                while (!pendingQueue.isEmpty()) {
-                    String candidate = pendingQueue.pollFirst();
-                    if (candidate != null && !inFlight.contains(candidate) && !isCachedOrNegative(candidate)) {
-                        next = candidate;
-                        inFlight.add(candidate);
-                        break;
-                    }
-                }
-                if (next == null) {
-                    activeWorkers--;
-                    return;
-                }
-                offerId = next;
-            }
-
-            try {
-                paceBeforeRequest();
-                if (isCoolingDown() || !Blacklist.isSellerIdFetchEnabled()) {
-                    synchronized (QUEUE_LOCK) {
-                        pendingQueue.clear();
-                    }
-                    continue;
-                }
-                SellerIdentity resolved = fetchOne(offerId);
-                if (resolved != null) {
-                    remember(offerId, resolved.userKey, resolved.sellerName);
-                    Blacklist.onSellerIdResolved(offerId, resolved.userKey, resolved.sellerName);
-                }
-            } catch (Throwable ignored) {
-            } finally {
+        try {
+            awaitDiskCacheLoaded();
+            while (true) {
                 synchronized (QUEUE_LOCK) {
-                    inFlight.remove(offerId);
+                    if (isCoolingDown()
+                            || !Blacklist.isSellerIdFetchEnabled()
+                            || !Blacklist.hasRealSellerBlocks()) {
+                        activeWindows.clear();
+                        pendingQueue.clear();
+                        return;
+                    }
+                    if (pendingQueue.isEmpty()) {
+                        return;
+                    }
                 }
+
+                // Pace BEFORE claiming an offerId so scrolled-past items are dropped
+                // while sleeping and an interrupted worker never calls OkHttp.execute().
+                if (!paceBeforeRequest()) {
+                    return;
+                }
+
+                final String offerId;
+                synchronized (QUEUE_LOCK) {
+                    if (isCoolingDown()
+                            || !Blacklist.isSellerIdFetchEnabled()
+                            || !Blacklist.hasRealSellerBlocks()) {
+                        activeWindows.clear();
+                        pendingQueue.clear();
+                        return;
+                    }
+                    String next = null;
+                    while (!pendingQueue.isEmpty()) {
+                        String candidate = pendingQueue.pollFirst();
+                        if (isNumericOfferId(candidate)
+                                && !inFlight.contains(candidate)
+                                && !isCachedOrNegative(candidate)) {
+                            next = candidate;
+                            inFlight.add(candidate);
+                            break;
+                        }
+                    }
+                    if (next == null) {
+                        return;
+                    }
+                    offerId = next;
+                }
+
+                SellerIdentity resolved = null;
+                try {
+                    resolved = fetchOne(offerId);
+                    if (resolved != null) {
+                        remember(offerId, resolved.userKey, resolved.sellerName);
+                        Blacklist.onSellerIdResolved(offerId, resolved.userKey, resolved.sellerName);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    finishInFlightAndNotify(offerId, resolved);
+                }
+            }
+        } finally {
+            synchronized (QUEUE_LOCK) {
+                activeWorkers--;
             }
         }
     }
 
-    private static void paceBeforeRequest() {
+    /** Returns false if interrupted while sleeping (clearing the interrupt flag). */
+    private static boolean paceBeforeRequest() {
         long sleepMs;
         synchronized (PACE_LOCK) {
             long now = android.os.SystemClock.uptimeMillis();
@@ -467,9 +666,10 @@ public final class SellerIdFetcher {
             try {
                 Thread.sleep(sleepMs);
             } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
+                return false;
             }
         }
+        return !Thread.interrupted();
     }
 
     // ---------------------------------------------------------------------
@@ -477,8 +677,11 @@ public final class SellerIdFetcher {
     // ---------------------------------------------------------------------
 
     private static SellerIdentity fetchOne(String offerId) {
+        if (!isNumericOfferId(offerId)) {
+            return null;
+        }
         Object client = apiClient;
-        if (client == null || isCoolingDown()) {
+        if (client == null || isCoolingDown() || !ensureOkHttpHandles()) {
             return null;
         }
         Object response = null;
@@ -488,30 +691,35 @@ public final class SellerIdFetcher {
             if (key != null && !key.isEmpty()) {
                 url = url + "?key=" + key;
             }
-            Class<?> builderCls = Class.forName("okhttp3.Request$Builder");
-            Object builder = builderCls.getConstructor().newInstance();
-            builderCls.getMethod("url", String.class).invoke(builder, url);
-            Object request = builderCls.getMethod("build").invoke(builder);
-
-            Class<?> requestCls = Class.forName("okhttp3.Request");
-            Method newCall = client.getClass().getMethod("newCall", requestCls);
+            Object builder = requestBuilderCtor.newInstance();
+            requestBuilderUrlMethod.invoke(builder, url);
+            Object request = requestBuilderBuildMethod.invoke(builder);
 
             Object call;
             IN_OWN_CALL.set(Boolean.TRUE);
             try {
-                call = newCall.invoke(client, request);
+                call = clientNewCallMethod.invoke(client, request);
             } finally {
                 IN_OWN_CALL.remove();
             }
 
-            response = call.getClass().getMethod("execute").invoke(call);
-            int code = (Integer) response.getClass().getMethod("code").invoke(response);
-            Object bodyObj = response.getClass().getMethod("body").invoke(response);
+            response = callExecuteMethod.invoke(call);
+            int code = (Integer) responseCodeMethod.invoke(response);
+            String finalUrl = "";
+            try {
+                Object finalReq = responseRequestMethod.invoke(response);
+                Object finalUrlObj = finalReq == null ? null : requestUrlMethod.invoke(finalReq);
+                if (finalUrlObj != null) {
+                    finalUrl = finalUrlObj.toString();
+                }
+            } catch (Throwable ignored) {
+            }
+            Object bodyObj = responseBodyMethod.invoke(response);
             String body = bodyObj == null
                     ? ""
-                    : String.valueOf(bodyObj.getClass().getMethod("string").invoke(bodyObj));
+                    : String.valueOf(responseBodyStringMethod.invoke(bodyObj));
 
-            if (isRateLimitOrBlock(code, body)) {
+            if (isRateLimitOrBlock(code, finalUrl, body)) {
                 armCooldown(RATE_LIMIT_COOLDOWN_MS, "HTTP " + code);
                 return null;
             }
@@ -544,19 +752,37 @@ public final class SellerIdFetcher {
         }
     }
 
-    private static boolean isRateLimitOrBlock(int code, String body) {
+    private static boolean isRateLimitOrBlock(int code, String finalUrl, String body) {
         if (code == 429 || code == 439) {
             return true;
         }
-        String sample = body == null ? "" : (body.length() > 4096 ? body.substring(0, 4096) : body);
-        String lower = sample.toLowerCase(java.util.Locale.ROOT);
-        if (code == 403 && (lower.contains("too-many-requests")
-                || lower.contains("captcha")
-                || lower.contains("firewall")
-                || lower.contains("доступ ограничен"))) {
+        if (finalUrl != null && !finalUrl.isEmpty()) {
+            String lowerUrl = finalUrl.toLowerCase(Locale.ROOT);
+            if (lowerUrl.contains("/firewall/captcha")
+                    || lowerUrl.contains("firewallcaptcha")
+                    || lowerUrl.contains("/blocked")) {
+                return true;
+            }
+        }
+        String sample = body == null ? "" : (body.length() > 16384 ? body.substring(0, 16384) : body);
+        String lower = sample.toLowerCase(Locale.ROOT);
+        if (lower.contains("/firewall/captcha")
+                || lower.contains("firewallcaptcha")
+                || lower.contains("\"status\":\"too-many-requests\"")
+                || lower.contains("\"status\": \"too-many-requests\"")) {
             return true;
         }
-        return lower.contains("/firewall/captcha") || lower.contains("firewallcaptcha");
+        boolean htmlOrError = code == 403
+                || lower.startsWith("<")
+                || (!lower.isEmpty() && !lower.contains("\"success\""));
+        if (htmlOrError && (lower.contains("too-many-requests")
+                || lower.contains("captcha")
+                || lower.contains("firewall")
+                || lower.contains("доступ ограничен")
+                || lower.contains("проблема с ip"))) {
+            return true;
+        }
+        return false;
     }
 
     static SellerIdentity parseSellerFromCardJson(String jsonText) {
@@ -599,7 +825,7 @@ public final class SellerIdFetcher {
         for (String field : directFields) {
             String value = seller.optString(field, null);
             if (isHexUserKey(value)) {
-                return value.trim().toLowerCase(java.util.Locale.ROOT);
+                return value.trim().toLowerCase(Locale.ROOT);
             }
         }
         String[] linkFields = {"link", "uri", "profileUrl", "profileURL"};
@@ -625,11 +851,11 @@ public final class SellerIdFetcher {
         }
         Matcher query = USER_KEY_QUERY_PATTERN.matcher(link);
         if (query.find()) {
-            return query.group(1).toLowerCase(java.util.Locale.ROOT);
+            return query.group(1).toLowerCase(Locale.ROOT);
         }
         Matcher path = USER_PROFILE_PATH_PATTERN.matcher(link);
         if (path.find()) {
-            return path.group(1).toLowerCase(java.util.Locale.ROOT);
+            return path.group(1).toLowerCase(Locale.ROOT);
         }
         return null;
     }
@@ -654,6 +880,19 @@ public final class SellerIdFetcher {
         return true;
     }
 
+    static boolean isNumericOfferId(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static String sanitizeName(String name) {
         if (name == null) {
             return null;
@@ -667,13 +906,23 @@ public final class SellerIdFetcher {
     // ---------------------------------------------------------------------
 
     public static boolean isCoolingDown() {
+        long now = System.currentTimeMillis();
         long until = cooldownUntilMs;
         if (until < 0L) {
             SharedPreferences prefs = prefs();
-            until = prefs == null ? 0L : prefs.getLong(KEY_COOLDOWN_UNTIL, 0L);
+            if (prefs == null) {
+                // Retry once Application context is ready rather than caching 0L.
+                return false;
+            }
+            until = prefs.getLong(KEY_COOLDOWN_UNTIL, 0L);
+            long maxAllowed = now + RATE_LIMIT_COOLDOWN_MS;
+            if (until > maxAllowed) {
+                until = maxAllowed;
+                prefs.edit().putLong(KEY_COOLDOWN_UNTIL, until).apply();
+            }
             cooldownUntilMs = until;
         }
-        return until > System.currentTimeMillis();
+        return until > now;
     }
 
     private static void armCooldown(long durationMs, String reason) {
@@ -689,52 +938,99 @@ public final class SellerIdFetcher {
     }
 
     // ---------------------------------------------------------------------
-    // Persistent disk LRU cache
+    // Persistent disk LRU cache (strictly off-UI-thread, single-threaded I/O)
     // ---------------------------------------------------------------------
 
-    private static void ensureDiskCacheLoaded() {
+    static void ensureDiskCacheLoadedAsync() {
         if (diskLoaded) {
             return;
         }
-        synchronized (CACHE_LOCK) {
-            if (diskLoaded) {
-                return;
-            }
-            Context ctx = context();
-            if (ctx == null) {
-                return;
-            }
-            diskLoaded = true;
+        if (!diskLoadStarted.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            diskExecutor().execute(new Runnable() {
+                @Override
+                public void run() {
+                    loadDiskCache();
+                }
+            });
+        } catch (Throwable ignored) {
+            diskLoadStarted.set(false);
+        }
+    }
+
+    private static void awaitDiskCacheLoaded() {
+        ensureDiskCacheLoadedAsync();
+        if (diskLoaded) {
+            return;
+        }
+        try {
+            diskLoadLatch.await(DISK_LOAD_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void loadDiskCache() {
+        Context ctx = context();
+        if (ctx == null) {
+            diskLoadStarted.set(false);
+            return;
+        }
+        LinkedHashMap<String, SellerIdentity> loadedEntries = new LinkedHashMap<>();
+        synchronized (DISK_LOCK) {
             File file = new File(ctx.getCacheDir(), CACHE_FILE_NAME);
-            if (!file.isFile()) {
-                return;
-            }
-            BufferedReader reader = null;
-            try {
-                reader = new BufferedReader(new InputStreamReader(
-                        new FileInputStream(file), StandardCharsets.UTF_8));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    int tab1 = line.indexOf('\t');
-                    if (tab1 <= 0) {
-                        continue;
+            if (file.isFile()) {
+                BufferedReader reader = null;
+                try {
+                    reader = new BufferedReader(new InputStreamReader(
+                            new FileInputStream(file), StandardCharsets.UTF_8));
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        int tab1 = line.indexOf('\t');
+                        if (tab1 <= 0) {
+                            continue;
+                        }
+                        int tab2 = line.indexOf('\t', tab1 + 1);
+                        String offerId = line.substring(0, tab1);
+                        String userKey = tab2 > 0
+                                ? line.substring(tab1 + 1, tab2)
+                                : line.substring(tab1 + 1);
+                        String sellerName = tab2 > 0 && tab2 + 1 < line.length()
+                                ? line.substring(tab2 + 1)
+                                : null;
+                        if (isNumericOfferId(offerId) && isHexUserKey(userKey)) {
+                            loadedEntries.put(
+                                    offerId,
+                                    new SellerIdentity(
+                                            userKey.trim().toLowerCase(Locale.ROOT),
+                                            sanitizeName(sellerName)));
+                        }
                     }
-                    int tab2 = line.indexOf('\t', tab1 + 1);
-                    String offerId = line.substring(0, tab1);
-                    String userKey = tab2 > 0
-                            ? line.substring(tab1 + 1, tab2)
-                            : line.substring(tab1 + 1);
-                    String sellerName = tab2 > 0 && tab2 + 1 < line.length()
-                            ? line.substring(tab2 + 1)
-                            : null;
-                    if (isHexUserKey(userKey)) {
-                        cache.put(offerId, new SellerIdentity(userKey, sanitizeName(sellerName)));
+                } catch (Throwable ignored) {
+                } finally {
+                    closeIo(reader);
+                }
+            }
+        }
+
+        if (!loadedEntries.isEmpty()) {
+            synchronized (CACHE_LOCK) {
+                // Keep any fresher entries already populated in memory on top of disk entries.
+                for (Map.Entry<String, SellerIdentity> entry : loadedEntries.entrySet()) {
+                    if (!cache.containsKey(entry.getKey())) {
+                        cache.put(entry.getKey(), entry.getValue());
                     }
                 }
-            } catch (Throwable ignored) {
-            } finally {
-                closeIo(reader);
             }
+        }
+        diskLoaded = true;
+        diskLoadLatch.countDown();
+        if (!loadedEntries.isEmpty()
+                && Blacklist.isSellerIdFetchEnabled()
+                && Blacklist.hasRealSellerBlocks()) {
+            Blacklist.onDiskCacheLoaded();
         }
     }
 
@@ -746,12 +1042,15 @@ public final class SellerIdFetcher {
             @Override
             public void run() {
                 flushScheduled.set(false);
-                executor().execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        flushDiskCache();
-                    }
-                });
+                try {
+                    diskExecutor().execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            flushDiskCache();
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
             }
         }, CACHE_FLUSH_DELAY_MS);
     }
@@ -768,41 +1067,42 @@ public final class SellerIdFetcher {
             }
             snapshot = new ArrayList<>(cache.entrySet());
         }
-        int start = Math.max(0, snapshot.size() - DISK_CACHE_LIMIT);
-        File target = new File(ctx.getCacheDir(), CACHE_FILE_NAME);
-        File tmp = new File(ctx.getCacheDir(), CACHE_FILE_NAME + ".tmp");
-        BufferedWriter writer = null;
-        try {
-            writer = new BufferedWriter(new OutputStreamWriter(
-                    new FileOutputStream(tmp), StandardCharsets.UTF_8));
-            for (int i = start; i < snapshot.size(); i++) {
-                Map.Entry<String, SellerIdentity> entry = snapshot.get(i);
-                SellerIdentity id = entry.getValue();
-                if (id == null || id.userKey == null) {
-                    continue;
-                }
-                writer.write(entry.getKey());
-                writer.write('\t');
-                writer.write(id.userKey);
-                if (id.sellerName != null && !id.sellerName.isEmpty()) {
+        int start = Math.max(0, snapshot.size() - CACHE_LIMIT);
+        synchronized (DISK_LOCK) {
+            File target = new File(ctx.getCacheDir(), CACHE_FILE_NAME);
+            File tmp = new File(ctx.getCacheDir(), CACHE_FILE_NAME + ".tmp");
+            BufferedWriter writer = null;
+            boolean renamed = false;
+            try {
+                writer = new BufferedWriter(new OutputStreamWriter(
+                        new FileOutputStream(tmp), StandardCharsets.UTF_8));
+                for (int i = start; i < snapshot.size(); i++) {
+                    Map.Entry<String, SellerIdentity> entry = snapshot.get(i);
+                    SellerIdentity id = entry.getValue();
+                    if (id == null || id.userKey == null) {
+                        continue;
+                    }
+                    writer.write(entry.getKey());
                     writer.write('\t');
-                    writer.write(id.sellerName);
+                    writer.write(id.userKey);
+                    if (id.sellerName != null && !id.sellerName.isEmpty()) {
+                        writer.write('\t');
+                        writer.write(id.sellerName);
+                    }
+                    writer.newLine();
                 }
-                writer.newLine();
-            }
-            writer.flush();
-            writer.close();
-            writer = null;
-            if (!tmp.renameTo(target)) {
-                // Fallback if target cannot be atomically replaced.
-                if (target.delete()) {
+                writer.flush();
+                writer.close();
+                writer = null;
+                renamed = tmp.renameTo(target);
+            } catch (Throwable ignored) {
+            } finally {
+                closeIo(writer);
+                if (!renamed && tmp.exists()) {
                     //noinspection ResultOfMethodCallIgnored
-                    tmp.renameTo(target);
+                    tmp.delete();
                 }
             }
-        } catch (Throwable ignored) {
-        } finally {
-            closeIo(writer);
         }
     }
 
@@ -810,14 +1110,14 @@ public final class SellerIdFetcher {
     // Helpers
     // ---------------------------------------------------------------------
 
-    private static ExecutorService executor() {
-        ExecutorService exec = executor;
+    private static ExecutorService workerExecutor() {
+        ExecutorService exec = workerExecutor;
         if (exec != null) {
             return exec;
         }
         synchronized (SellerIdFetcher.class) {
-            if (executor == null) {
-                executor = Executors.newFixedThreadPool(MAX_CONCURRENCY + 1, new ThreadFactory() {
+            if (workerExecutor == null) {
+                workerExecutor = Executors.newFixedThreadPool(MAX_CONCURRENCY, new ThreadFactory() {
                     private final AtomicInteger seq = new AtomicInteger(1);
 
                     @Override
@@ -829,7 +1129,50 @@ public final class SellerIdFetcher {
                     }
                 });
             }
-            return executor;
+            return workerExecutor;
+        }
+    }
+
+    private static ExecutorService singleExecutor() {
+        ExecutorService exec = singleExecutor;
+        if (exec != null) {
+            return exec;
+        }
+        synchronized (SellerIdFetcher.class) {
+            if (singleExecutor == null) {
+                singleExecutor = Executors.newFixedThreadPool(2, new ThreadFactory() {
+                    private final AtomicInteger seq = new AtomicInteger(1);
+
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "MorpheSellerSingle-" + seq.getAndIncrement());
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
+            }
+            return singleExecutor;
+        }
+    }
+
+    private static ExecutorService diskExecutor() {
+        ExecutorService exec = diskExecutor;
+        if (exec != null) {
+            return exec;
+        }
+        synchronized (SellerIdFetcher.class) {
+            if (diskExecutor == null) {
+                diskExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "MorpheSellerDisk");
+                        t.setDaemon(true);
+                        t.setPriority(Thread.NORM_PRIORITY - 1);
+                        return t;
+                    }
+                });
+            }
+            return diskExecutor;
         }
     }
 
@@ -877,12 +1220,16 @@ public final class SellerIdFetcher {
             return;
         }
         try {
-            response.getClass().getMethod("close").invoke(response);
+            if (response instanceof Closeable) {
+                ((Closeable) response).close();
+            } else if (responseCloseMethod != null) {
+                responseCloseMethod.invoke(response);
+            }
         } catch (Throwable ignored) {
         }
     }
 
-    private static void closeIo(java.io.Closeable c) {
+    private static void closeIo(Closeable c) {
         if (c != null) {
             try {
                 c.close();

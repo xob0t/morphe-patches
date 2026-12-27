@@ -115,8 +115,8 @@ object BeduinLazyAdapterSubmitListFingerprint : Fingerprint(
 )
 
 /**
- * Matches {@code okhttp3.OkHttpClient.newCall(okhttp3.Request)}: used to capture
- * Avito's primary {@code app.avito.ru/api/} client so the optional experimental
+ * Matches `okhttp3.OkHttpClient.newCall(okhttp3.Request)`: used to capture
+ * Avito's primary `app.avito.ru/api/` client so the optional experimental
  * seller-ID fetcher can reuse the app's own headers, cookies, TLS, and HTTP/2 pool.
  */
 object OkHttpClientNewCallFingerprint : Fingerprint(

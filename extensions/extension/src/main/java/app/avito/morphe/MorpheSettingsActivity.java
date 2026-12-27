@@ -20,6 +20,9 @@ import org.json.JSONObject;
  * <ul>
  *   <li>{@code switch} — a toggle persisted to {@code avito_morphe_settings};
  *       feature code reads it via {@link MorpheSettings#isEnabled}.</li>
+ *   <li>{@code choice} — an integer picker persisted via
+ *       {@link MorpheSettings#getInt} / {@link MorpheSettings#setInt}, optionally
+ *       enabled/disabled by a parent {@code switch} via {@code dependsOn}.</li>
  *   <li>{@code screen} — a row that opens another Activity (e.g. the blacklist
  *       manager). Stacks in the same task so back returns here.</li>
  * </ul>
@@ -126,6 +129,14 @@ public final class MorpheSettingsActivity extends Activity {
             empty.setTextSize(14);
             empty.setPadding(0, theme.dp(16), 0, 0);
             list.addView(empty);
+        }
+        // Pre-populate switch defaults before building rows so dependsOn
+        // resolves accurately regardless of entry order.
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject e = entries.optJSONObject(i);
+            if (e != null && "switch".equals(e.optString("type"))) {
+                switchDefaults.put(e.optString("key"), e.optBoolean("default", true));
+            }
         }
         String currentSection = null;
         boolean hasItemInSection = false;
@@ -349,6 +360,9 @@ public final class MorpheSettingsActivity extends Activity {
                         public void run() {
                             MorpheSettings.setInt(key, chosen);
                             sub.setText(formatChoiceSummary(summaryPrefix, key, def, values, labels));
+                            if (app.avito.blacklist.Blacklist.SETTING_FETCH_LOOKAHEAD_ROWS.equals(key)) {
+                                app.avito.blacklist.Blacklist.onSellerIdFetchLookaheadChanged();
+                            }
                         }
                     });
                 }

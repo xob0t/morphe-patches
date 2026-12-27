@@ -119,6 +119,7 @@ public final class MorpheSettings {
             prefs.edit().clear().apply();
         } catch (Throwable ignored) {
         }
+        Blacklist.onSellerIdFetchSettingChanged(false);
     }
 
     /**

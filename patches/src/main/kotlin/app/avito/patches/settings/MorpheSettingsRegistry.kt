@@ -2,7 +2,7 @@ package app.avito.patches.settings
 
 /**
  * Build-time registry of Morphe settings entries. Feature patches call
- * [addSwitch] / [addScreen] in their `execute` block (after `dependsOn`ing the
+ * [addSwitch] / [addChoice] / [addScreen] in their `execute` block (after `dependsOn`ing the
  * [morpheSettingsPatch]); the settings patch serialises everything collected here
  * into the extension at `finalize` time (see [toJson]).
  *
