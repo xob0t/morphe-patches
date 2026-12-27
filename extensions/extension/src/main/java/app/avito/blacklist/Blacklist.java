@@ -1581,11 +1581,7 @@ public final class Blacklist {
             String uriKey = jobEmployerUriKeyOf(item);
             return uriKey != null ? uriKey : jobEmployerNameKeyOf(item);
         }
-        String key = callString(seller, "getUserKey");
-        if (key != null && !key.isEmpty()) {
-            return key;
-        }
-        key = parseField(seller.toString(), "userKey=");
+        String key = extractSellerObjectUserKey(seller);
         if (key != null && !key.isEmpty()) {
             return key;
         }
@@ -1659,10 +1655,7 @@ public final class Blacklist {
         if (seller == null) {
             return;
         }
-        String key = callString(seller, "getUserKey");
-        if (isBlank(key)) {
-            key = parseField(String.valueOf(seller), "userKey=");
-        }
+        String key = extractSellerObjectUserKey(seller);
         if (isBlank(key)) {
             return;
         }
@@ -2910,26 +2903,29 @@ public final class Blacklist {
             return false;
         }
         synchronized (LOCK) {
-            if (!isBlank(seenOfferSellerKeys.get(offerId))) {
+            if (SellerIdFetcher.isHexUserKey(seenOfferSellerKeys.get(offerId))) {
                 return false;
             }
         }
         return SellerIdFetcher.getCachedUserKey(offerId) == null;
     }
 
-    /** Reads only a real hex seller key carried directly on a feed item (no cache/fallback). */
-    static String directSellerUserKeyOnly(Object item) {
-        Object seller = sellerObjectOf(item);
+    /** Reads a seller object's userKey via getter, toString, or profile link. */
+    private static String extractSellerObjectUserKey(Object seller) {
         if (seller == null) {
             return null;
         }
         String key = callString(seller, "getUserKey");
-        if (SellerIdFetcher.isHexUserKey(key)) {
-            return key.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!isBlank(key)) {
+            return SellerIdFetcher.isHexUserKey(key)
+                    ? key.trim().toLowerCase(java.util.Locale.ROOT)
+                    : key;
         }
         key = parseField(String.valueOf(seller), "userKey=");
-        if (SellerIdFetcher.isHexUserKey(key)) {
-            return key.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!isBlank(key)) {
+            return SellerIdFetcher.isHexUserKey(key)
+                    ? key.trim().toLowerCase(java.util.Locale.ROOT)
+                    : key;
         }
         String link = callString(seller, "getLink");
         if (!isBlank(link)) {
@@ -2939,6 +2935,12 @@ public final class Blacklist {
             }
         }
         return null;
+    }
+
+    /** Reads only a real hex seller key carried directly on a feed item (no cache/fallback). */
+    static String directSellerUserKeyOnly(Object item) {
+        String key = extractSellerObjectUserKey(sellerObjectOf(item));
+        return SellerIdFetcher.isHexUserKey(key) ? key : null;
     }
 
     /**
