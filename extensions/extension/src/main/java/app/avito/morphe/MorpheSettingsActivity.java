@@ -31,6 +31,10 @@ public final class MorpheSettingsActivity extends Activity {
 
     private MorpheTheme theme;
     private View restartBar;
+    private final java.util.Map<String, java.util.List<View>> dependentViews =
+            new java.util.HashMap<>();
+    private final java.util.Map<String, Boolean> switchDefaults =
+            new java.util.HashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -145,6 +149,9 @@ public final class MorpheSettingsActivity extends Activity {
             } else if ("screen".equals(type)) {
                 list.addView(buildScreenRow(e));
                 hasItemInSection = true;
+            } else if ("choice".equals(type)) {
+                list.addView(buildChoiceRow(e));
+                hasItemInSection = true;
             }
         }
         buildFooter(list);
@@ -209,11 +216,16 @@ public final class MorpheSettingsActivity extends Activity {
         row.addView(textCol);
 
         final Switch sw = new Switch(this);
+        switchDefaults.put(key, def);
         sw.setChecked(MorpheSettings.isEnabled(key, def));
         sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
                 MorpheSettings.setEnabled(key, isChecked);
+                updateDependents(key, isChecked);
+                if (app.avito.blacklist.Blacklist.SETTING_FETCH_SELLER_ID.equals(key)) {
+                    app.avito.blacklist.Blacklist.onSellerIdFetchSettingChanged(isChecked);
+                }
                 if (restartRequired) {
                     showRestartBar();
                 }
@@ -279,6 +291,119 @@ public final class MorpheSettingsActivity extends Activity {
         }
         row.addView(textCol);
         return row;
+    }
+
+    private View buildChoiceRow(JSONObject e) {
+        final String key = e.optString("key");
+        final String title = e.optString("title", key);
+        final String summaryPrefix = e.optString("summary", null);
+        final int def = e.optInt("default", 0);
+        final String dependsOn = e.optString("dependsOn", null);
+        JSONArray optionsArr = e.optJSONArray("options");
+
+        final java.util.List<Integer> values = new java.util.ArrayList<>();
+        final java.util.List<String> labels = new java.util.ArrayList<>();
+        if (optionsArr != null) {
+            for (int i = 0; i < optionsArr.length(); i++) {
+                JSONObject opt = optionsArr.optJSONObject(i);
+                if (opt != null) {
+                    values.add(opt.optInt("value"));
+                    labels.add(opt.optString("label", String.valueOf(opt.optInt("value"))));
+                }
+            }
+        }
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(theme.dp(56));
+        row.setPadding(0, theme.dp(10), 0, theme.dp(10));
+        row.setBackground(theme.themeDrawable(android.R.attr.selectableItemBackground));
+
+        TextView titleView = new TextView(this);
+        titleView.setText(title);
+        titleView.setTextColor(theme.textPrimary);
+        titleView.setIncludeFontPadding(false);
+        titleView.setTextSize(MorpheTheme.ROW_TITLE_SP);
+        row.addView(titleView);
+
+        final TextView sub = new TextView(this);
+        sub.setTextColor(theme.textSecondary);
+        sub.setIncludeFontPadding(false);
+        sub.setTextSize(MorpheTheme.SUBTITLE_SP);
+        sub.setPadding(0, theme.dp(2), 0, 0);
+        sub.setText(formatChoiceSummary(summaryPrefix, key, def, values, labels));
+        row.addView(sub);
+
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!v.isEnabled() || values.isEmpty()) {
+                    return;
+                }
+                java.util.List<Runnable> actions = new java.util.ArrayList<>(values.size());
+                for (int i = 0; i < values.size(); i++) {
+                    final int chosen = values.get(i);
+                    actions.add(new Runnable() {
+                        @Override
+                        public void run() {
+                            MorpheSettings.setInt(key, chosen);
+                            sub.setText(formatChoiceSummary(summaryPrefix, key, def, values, labels));
+                        }
+                    });
+                }
+                app.avito.blacklist.Blacklist.showChoiceMenu(
+                        MorpheSettingsActivity.this, title, labels, actions);
+            }
+        });
+
+        if (dependsOn != null && !dependsOn.isEmpty()) {
+            java.util.List<View> deps = dependentViews.get(dependsOn);
+            if (deps == null) {
+                deps = new java.util.ArrayList<>();
+                dependentViews.put(dependsOn, deps);
+            }
+            deps.add(row);
+            Boolean parentDef = switchDefaults.get(dependsOn);
+            boolean enabled = MorpheSettings.isEnabled(dependsOn, parentDef != null && parentDef);
+            applyRowEnabled(row, enabled);
+        }
+        return row;
+    }
+
+    private String formatChoiceSummary(
+            String prefix,
+            String key,
+            int def,
+            java.util.List<Integer> values,
+            java.util.List<String> labels) {
+        int current = MorpheSettings.getInt(key, def);
+        String chosenLabel = String.valueOf(current);
+        for (int i = 0; i < values.size(); i++) {
+            if (values.get(i) == current) {
+                chosenLabel = labels.get(i);
+                break;
+            }
+        }
+        if (prefix != null && !prefix.isEmpty()) {
+            return prefix + ": " + chosenLabel;
+        }
+        return chosenLabel;
+    }
+
+    private void updateDependents(String parentKey, boolean enabled) {
+        java.util.List<View> deps = dependentViews.get(parentKey);
+        if (deps == null) {
+            return;
+        }
+        for (View v : deps) {
+            applyRowEnabled(v, enabled);
+        }
+    }
+
+    private static void applyRowEnabled(View row, boolean enabled) {
+        row.setEnabled(enabled);
+        row.setAlpha(enabled ? 1.0f : 0.45f);
     }
 
     private void buildFooter(LinearLayout list) {

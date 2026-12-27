@@ -32,6 +32,9 @@ import java.util.Set;
 public final class Blacklist {
 
     public static final String PREFS_NAME = "avito_blacklist";
+    public static final String SETTING_FETCH_SELLER_ID = "avito_blacklist_fetch_seller_id";
+    public static final String SETTING_FETCH_LOOKAHEAD_ROWS = "avito_blacklist_fetch_lookahead_rows";
+    private static final int DEFAULT_FETCH_LOOKAHEAD_ROWS = 2;
     private static final String KEY_OFFERS = "offers";
     private static final String KEY_SELLERS = "sellers";
     private static final String KEY_OFFER_LABELS = "offer_labels";
@@ -218,6 +221,7 @@ public final class Blacklist {
 
     private static void persist() {
         blockedSellerNames = null;
+        hasRealSellerBlocksCache = null;
         SharedPreferences prefs = prefs();
         if (prefs == null) {
             return;
@@ -388,6 +392,47 @@ public final class Blacklist {
 
     /** Names from explicit name blocks; rebuilt lazily after any change. */
     private static volatile Set<String> blockedSellerNames;
+    /** Whether at least one real (non-name) seller key is currently blocked. */
+    private static volatile Boolean hasRealSellerBlocksCache;
+
+    public static boolean isSellerIdFetchEnabled() {
+        return app.avito.morphe.MorpheSettings.isEnabled(SETTING_FETCH_SELLER_ID, false);
+    }
+
+    public static int sellerIdFetchLookaheadRows() {
+        int rows = app.avito.morphe.MorpheSettings.getInt(
+                SETTING_FETCH_LOOKAHEAD_ROWS, DEFAULT_FETCH_LOOKAHEAD_ROWS);
+        if (rows < 0) {
+            return 0;
+        }
+        return Math.min(rows, 10);
+    }
+
+    /**
+     * Whether any non-name seller block exists. Background viewport fetching
+     * stays idle while this is false so browsing with an empty seller blacklist
+     * makes zero extra requests.
+     */
+    public static boolean hasRealSellerBlocks() {
+        Boolean cached = hasRealSellerBlocksCache;
+        if (cached != null) {
+            return cached.booleanValue();
+        }
+        ensureLoaded();
+        synchronized (LOCK) {
+            boolean found = false;
+            for (String key : blockedSellers) {
+                if (key != null && !key.isEmpty() && !isSellerNameKey(key)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (loaded) {
+                hasRealSellerBlocksCache = found;
+            }
+            return found;
+        }
+    }
 
     /** Seller blocked by {@code userKey} or by an explicit name block. */
     public static boolean isSellerBlocked(String userKey, String sellerName) {
@@ -782,6 +827,16 @@ public final class Blacklist {
      * <p>Called (via {@code MorpheSettings.onBind}) for every list bind that isn't
      * the Morphe settings row.
      */
+    public static void onBindAdvert(Object presenter, Object viewHolder, int position, Object item) {
+        onBindAdvert(viewHolder, item, false);
+        if (presenter != null && viewHolder != null && item != null && isBlockableListingItem(item)) {
+            android.view.View root = itemViewOf(viewHolder);
+            if (root != null) {
+                attachViewportWatcher(root, presenter, null);
+            }
+        }
+    }
+
     public static void onBindAdvert(Object viewHolder, Object item) {
         onBindAdvert(viewHolder, item, false);
     }
@@ -1028,9 +1083,12 @@ public final class Blacklist {
             sellerName = jobEmployerNameOf(item);
         }
         final String sellerNameFinal = sellerName;
-        if (isBlank(resolvedKey)) {
-            // No userKey in the feed model: block by the visible seller name.
-            resolvedKey = sellerNameKey(sellerNameFinal);
+        final String fallbackNameKey = sellerNameKey(sellerNameFinal);
+        final boolean hasRealKey = !isBlank(resolvedKey) && !isSellerNameKey(resolvedKey);
+        if (!hasRealKey) {
+            // No userKey in the feed model: block by the visible seller name
+            // unless on-demand seller-ID fetching is enabled.
+            resolvedKey = fallbackNameKey;
         }
         final String userKey = resolvedKey;
 
@@ -1055,17 +1113,62 @@ public final class Blacklist {
                 }
             });
         }
-        if (userKey != null && !userKey.isEmpty()) {
-            final boolean byName = isSellerNameKey(userKey);
-            final Runnable blockSeller = new Runnable() {
+        final android.content.Context dialogCtx = ctx;
+        final Runnable blockByNameFlow = fallbackNameKey == null ? null : new Runnable() {
+            @Override
+            public void run() {
+                final Runnable blockByName = new Runnable() {
+                    @Override
+                    public void run() {
+                        addSeller(fallbackNameKey);
+                        putSellerLabel(fallbackNameKey, sellerNameFinal);
+                        putSellerLink(fallbackNameKey, itemLinkOf(item));
+                        collapseMatching(false, fallbackNameKey);
+                        String who = isBlank(sellerNameFinal) ? "Продавец" : sellerNameFinal;
+                        undoBar(root, who + " скрыт по имени", "common_ic_block_user_24",
+                                new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        removeSeller(fallbackNameKey);
+                                        restoreMatching(false, fallbackNameKey);
+                                    }
+                                });
+                    }
+                };
+                if (isNameBlockWarningOff()) {
+                    blockByName.run();
+                    return;
+                }
+                final android.widget.CheckBox dontShow = dontShowAgainBox(dialogCtx);
+                java.util.List<String> confirmLabels = new ArrayList<>();
+                java.util.List<Runnable> confirmActions = new ArrayList<>();
+                confirmLabels.add("Скрыть по имени");
+                confirmActions.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (dontShow.isChecked()) {
+                            setNameBlockWarningOff();
+                        }
+                        blockByName.run();
+                    }
+                });
+                showRoundedMenu(dialogCtx, nameBlockWarning(sellerNameFinal), dontShow,
+                        confirmLabels, confirmActions);
+            }
+        };
+
+        if (hasRealKey) {
+            labels.add("Скрыть все объявления продавца");
+            actions.add(new Runnable() {
                 @Override
                 public void run() {
                     addSeller(userKey);
                     putSellerLabel(userKey, sellerNameFinal);
                     putSellerLink(userKey, itemLinkOf(item));
                     collapseMatching(false, userKey);
+                    triggerActiveViewportScan();
                     String who = isBlank(sellerNameFinal) ? "Продавец" : sellerNameFinal;
-                    undoBar(root, who + (byName ? " скрыт по имени" : " скрыт"), "common_ic_block_user_24",
+                    undoBar(root, who + " скрыт", "common_ic_block_user_24",
                             new Runnable() {
                                 @Override
                                 public void run() {
@@ -1074,41 +1177,52 @@ public final class Blacklist {
                                 }
                             });
                 }
-            };
-            if (byName) {
-                // The feed gave no seller id, only the display name: say what that
-                // means before blocking (unless the user opted out), since
-                // same-named sellers are hidden too.
-                final android.content.Context dialogCtx = ctx;
-                labels.add("Скрыть продавца по имени");
-                actions.add(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (isNameBlockWarningOff()) {
-                            blockSeller.run();
-                            return;
-                        }
-                        final android.widget.CheckBox dontShow = dontShowAgainBox(dialogCtx);
-                        java.util.List<String> confirmLabels = new ArrayList<>();
-                        java.util.List<Runnable> confirmActions = new ArrayList<>();
-                        confirmLabels.add("Скрыть по имени");
-                        confirmActions.add(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (dontShow.isChecked()) {
-                                    setNameBlockWarningOff();
+            });
+        } else if (isSellerIdFetchEnabled() && !isBlank(offerId)) {
+            labels.add("Скрыть все объявления продавца");
+            actions.add(new Runnable() {
+                @Override
+                public void run() {
+                    SellerIdFetcher.resolveSingle(offerId, new SellerIdFetcher.SingleCallback() {
+                        @Override
+                        public void onResult(SellerIdFetcher.SellerIdentity identity) {
+                            if (identity != null && !isBlank(identity.userKey)) {
+                                final String fetchedKey = identity.userKey;
+                                final String fetchedName = !isBlank(identity.sellerName)
+                                        ? identity.sellerName : sellerNameFinal;
+                                rememberResolvedSeller(offerId, fetchedKey, fetchedName);
+                                addSeller(fetchedKey);
+                                putSellerLabel(fetchedKey, fetchedName);
+                                putSellerLink(fetchedKey, itemLinkOf(item));
+                                collapseMatching(false, fetchedKey);
+                                triggerActiveViewportScan();
+                                String who = isBlank(fetchedName) ? "Продавец" : fetchedName;
+                                undoBar(root, who + " скрыт", "common_ic_block_user_24",
+                                        new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                removeSeller(fetchedKey);
+                                                restoreMatching(false, fetchedKey);
+                                            }
+                                        });
+                            } else if (blockByNameFlow != null) {
+                                blockByNameFlow.run();
+                            } else {
+                                try {
+                                    android.widget.Toast.makeText(
+                                            dialogCtx,
+                                            "Не удалось получить ID продавца",
+                                            android.widget.Toast.LENGTH_SHORT).show();
+                                } catch (Throwable ignored) {
                                 }
-                                blockSeller.run();
                             }
-                        });
-                        showRoundedMenu(dialogCtx, nameBlockWarning(sellerNameFinal), dontShow,
-                                confirmLabels, confirmActions);
-                    }
-                });
-            } else {
-                labels.add("Скрыть все объявления продавца");
-                actions.add(blockSeller);
-            }
+                        }
+                    });
+                }
+            });
+        } else if (blockByNameFlow != null) {
+            labels.add("Скрыть продавца по имени");
+            actions.add(blockByNameFlow);
         }
         if (actions.isEmpty()) {
             return;
@@ -1159,6 +1273,13 @@ public final class Blacklist {
      * corners and an off-palette surface). Each label maps to the action at the
      * same index; an extra "Отмена" row dismisses.
      */
+    /** Public bridge so MorpheSettingsActivity can open the same Avito-themed picker sheet. */
+    public static void showChoiceMenu(android.content.Context ctx, String title,
+                                      java.util.List<String> labels,
+                                      final java.util.List<Runnable> actions) {
+        showRoundedMenu(ctx, title, null, labels, actions);
+    }
+
     static void showRoundedMenu(android.content.Context ctx, String title,
                                 java.util.List<String> labels,
                                 final java.util.List<Runnable> actions) {
@@ -1409,9 +1530,14 @@ public final class Blacklist {
         if (isBlank(offerId)) {
             return null;
         }
+        String key;
         synchronized (LOCK) {
-            return seenOfferSellerKeys.get(offerId);
+            key = seenOfferSellerKeys.get(offerId);
         }
+        if (!isBlank(key)) {
+            return key;
+        }
+        return SellerIdFetcher.getCachedUserKey(offerId);
     }
 
     private static String seenSellerNameFor(Object item) {
@@ -1425,6 +1551,10 @@ public final class Blacklist {
             if (!isBlank(name)) {
                 return name;
             }
+        }
+        String cachedName = SellerIdFetcher.getCachedSellerName(offerId);
+        if (!isBlank(cachedName)) {
+            return cachedName;
         }
         return seenAliasSellerNameFor(jobEmployerNameOf(item));
     }
@@ -1462,9 +1592,27 @@ public final class Blacklist {
         if (isBlank(key)) {
             return;
         }
+        String label = nameOf(seller);
         synchronized (LOCK) {
             seenOfferSellerKeys.put(offerId, key);
-            String label = nameOf(seller);
+            if (!isBlank(label)) {
+                seenOfferSellerNames.put(offerId, label);
+                rememberSellerAliasLocked(label, key);
+                migrateLegacySellerBlocksLocked(label, key);
+            }
+            trimSeenSellerCache();
+        }
+        if (SellerIdFetcher.isHexUserKey(key)) {
+            SellerIdFetcher.remember(offerId, key, label);
+        }
+    }
+
+    private static void rememberResolvedSeller(String offerId, String key, String label) {
+        if (isBlank(offerId) || isBlank(key)) {
+            return;
+        }
+        synchronized (LOCK) {
+            seenOfferSellerKeys.put(offerId, key);
             if (!isBlank(label)) {
                 seenOfferSellerNames.put(offerId, label);
                 rememberSellerAliasLocked(label, key);
@@ -2130,11 +2278,11 @@ public final class Blacklist {
         private final String uri;
         private final BeduinSeller seller;
 
-        BeduinAdvertItem(String id, String title, String uri, String sellerName) {
+        BeduinAdvertItem(String id, String title, String uri, String userKey, String sellerName) {
             this.id = id;
             this.title = title;
             this.uri = uri;
-            this.seller = new BeduinSeller(sellerName);
+            this.seller = new BeduinSeller(userKey, sellerName);
         }
 
         public String getStringId() {
@@ -2160,14 +2308,16 @@ public final class Blacklist {
     }
 
     public static final class BeduinSeller {
+        private final String userKey;
         private final String displayName;
 
-        BeduinSeller(String displayName) {
+        BeduinSeller(String userKey, String displayName) {
+            this.userKey = userKey;
             this.displayName = displayName;
         }
 
         public String getUserKey() {
-            return null;
+            return userKey;
         }
 
         public String getDisplayName() {
@@ -2176,7 +2326,7 @@ public final class Blacklist {
 
         @Override
         public String toString() {
-            return "BeduinSeller(displayName=" + displayName + ")";
+            return "BeduinSeller(userKey=" + userKey + ", displayName=" + displayName + ")";
         }
     }
 
@@ -2201,6 +2351,7 @@ public final class Blacklist {
         try {
             if (adapter != null) {
                 beduinLists.put(adapter, components);
+                scheduleBeduinViewportScan(adapter);
             }
             if (offerCount() == 0 && sellerCount() == 0) {
                 return components;
@@ -2394,22 +2545,35 @@ public final class Blacklist {
         return null;
     }
 
-    /** Offer id, a seller key seen for this offer elsewhere, or a name block. */
+    /** Offer id, direct/seen/cached seller key, or a name block. */
     private static boolean isBeduinAdvertBlocked(BeduinAdvertItem advert) {
         if (isOfferBlocked(advert.id)) {
+            return true;
+        }
+        String directKey = advert.seller.getUserKey();
+        if (!isBlank(directKey) && isSellerBlocked(directKey)) {
+            putSellerLabel(directKey, advert.seller.displayName);
             return true;
         }
         String seenKey;
         synchronized (LOCK) {
             seenKey = seenOfferSellerKeys.get(advert.id);
         }
-        return isSellerBlocked(seenKey) || isSellerNameBlocked(advert.seller.displayName);
+        if (isBlank(seenKey)) {
+            seenKey = SellerIdFetcher.getCachedUserKey(advert.id);
+        }
+        if (!isBlank(seenKey) && isSellerBlocked(seenKey)) {
+            putSellerLabel(seenKey, advert.seller.displayName);
+            return true;
+        }
+        return isSellerNameBlocked(advert.seller.displayName);
     }
 
     /**
      * Called at the entry of every Beduin v2 lazy adapter's
      * {@code onBindViewHolder(holder, position)}: wires the long-press block menu
-     * onto advert tiles, like {@link #onBindAdvert} does for Konveyor lists.
+     * onto advert tiles, like {@link #onBindAdvert} does for Konveyor lists, and
+     * registers the enclosing RecyclerView for optional viewport seller-ID lookup.
      */
     public static void onBindBeduin(Object adapter, Object viewHolder, int position) {
         try {
@@ -2423,6 +2587,10 @@ public final class Blacklist {
                 return;
             }
             onBindAdvert(viewHolder, advert);
+            android.view.View root = viewHolder == null ? null : itemViewOf(viewHolder);
+            if (root != null && adapter != null) {
+                attachViewportWatcher(root, null, adapter);
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -2502,11 +2670,509 @@ public final class Blacklist {
             return null;
         }
         java.util.Map<?, ?> seller = beduinMap(snippet.get("seller"));
+        String sellerName = seller == null ? null : beduinString(seller.get("name"));
+        String sellerKey = beduinSellerUserKey(seller);
+        if (!isBlank(sellerKey)) {
+            rememberResolvedSeller(id, sellerKey, sellerName);
+            SellerIdFetcher.remember(id, sellerKey, sellerName);
+        }
         return new BeduinAdvertItem(
                 id,
                 item == null ? null : beduinString(item.get("title")),
                 item == null ? null : beduinString(item.get("uri")),
-                seller == null ? null : beduinString(seller.get("name")));
+                sellerKey,
+                sellerName);
+    }
+
+    /**
+     * Some categories may include a seller hash/key directly in {@code itemSnippet.seller};
+     * read it before falling back to network fetching.
+     */
+    private static String beduinSellerUserKey(java.util.Map<?, ?> seller) {
+        if (seller == null) {
+            return null;
+        }
+        String[] directKeys = {"userKey", "userHash", "userHashId", "user_key"};
+        for (String k : directKeys) {
+            String value = beduinString(seller.get(k));
+            if (SellerIdFetcher.isHexUserKey(value)) {
+                return value.trim().toLowerCase(java.util.Locale.ROOT);
+            }
+        }
+        String[] linkKeys = {"link", "uri", "profileUrl", "profileURL"};
+        for (String k : linkKeys) {
+            String key = SellerIdFetcher.extractUserKeyFromLink(beduinString(seller.get(k)));
+            if (key != null) {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------------
+    // Viewport-windowed seller-ID resolution (visible screen + N rows below)
+    // ---------------------------------------------------------------------
+
+    private static final int VIEWPORT_WATCHER_TAG = 0x6D6F5276;
+    private static final long VIEWPORT_SCAN_DEBOUNCE_MS = 280L;
+    private static final long RESOLVED_HIDE_COALESCE_MS = 120L;
+
+    private static final java.util.Map<Object, java.lang.ref.WeakReference<ViewportWatcher>>
+            beduinWatchers = java.util.Collections.synchronizedMap(
+                    new java.util.WeakHashMap<Object, java.lang.ref.WeakReference<ViewportWatcher>>());
+    private static volatile java.lang.ref.WeakReference<ViewportWatcher> lastActiveWatcher;
+    private static volatile android.os.Handler viewportHandler;
+    private static final java.util.concurrent.atomic.AtomicBoolean resolvedHideScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    private static synchronized android.os.Handler viewportHandler() {
+        if (viewportHandler == null) {
+            viewportHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        }
+        return viewportHandler;
+    }
+
+    /**
+     * Called on a worker thread when {@link SellerIdFetcher} resolves an offer's
+     * seller {@code userKey}. Caches the mapping and, if the seller is blocked,
+     * schedules a coalesced main-thread UI pass to hide matching tiles.
+     */
+    static void onSellerIdResolved(String offerId, String userKey, String sellerName) {
+        if (isBlank(offerId) || isBlank(userKey)) {
+            return;
+        }
+        rememberResolvedSeller(offerId, userKey, sellerName);
+        if (!isSellerBlocked(userKey)) {
+            return;
+        }
+        putSellerLabel(userKey, sellerName);
+        if (resolvedHideScheduled.compareAndSet(false, true)) {
+            viewportHandler().postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    resolvedHideScheduled.set(false);
+                    hideNewlyBlockedBoundTiles();
+                }
+            }, RESOLVED_HIDE_COALESCE_MS);
+        }
+    }
+
+    private static void hideNewlyBlockedBoundTiles() {
+        try {
+            java.util.List<java.util.Map.Entry<android.view.View, Object>> entries;
+            synchronized (boundAdvertViews) {
+                entries = new ArrayList<>(boundAdvertViews.entrySet());
+            }
+            for (java.util.Map.Entry<android.view.View, Object> entry : entries) {
+                android.view.View view = entry.getKey();
+                Object item = entry.getValue();
+                if (view == null || item == null || sellerPageViews.containsKey(view)) {
+                    continue;
+                }
+                if (!(item instanceof BeduinAdvertItem) && isItemBlocked(item)) {
+                    collapse(view);
+                }
+            }
+            refreshBeduinLists();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void triggerActiveViewportScan() {
+        java.lang.ref.WeakReference<ViewportWatcher> ref = lastActiveWatcher;
+        ViewportWatcher watcher = ref == null ? null : ref.get();
+        if (watcher != null) {
+            watcher.scheduleScan();
+        }
+    }
+
+    private static void scheduleBeduinViewportScan(Object adapter) {
+        if (adapter == null) {
+            return;
+        }
+        java.lang.ref.WeakReference<ViewportWatcher> ref = beduinWatchers.get(adapter);
+        ViewportWatcher watcher = ref == null ? null : ref.get();
+        if (watcher != null) {
+            watcher.scheduleScan();
+        }
+    }
+
+    private static void attachViewportWatcher(
+            final android.view.View itemView,
+            final Object konveyorPresenter,
+            final Object beduinAdapter) {
+        if (itemView == null) {
+            return;
+        }
+        android.view.ViewGroup rv = findEnclosingRecyclerView(itemView);
+        if (rv != null) {
+            registerViewportWatcher(rv, konveyorPresenter, beduinAdapter);
+            return;
+        }
+        // RecyclerView commonly calls onBindViewHolder before attaching itemView.
+        itemView.post(new Runnable() {
+            @Override
+            public void run() {
+                android.view.ViewGroup parentRv = findEnclosingRecyclerView(itemView);
+                if (parentRv != null) {
+                    registerViewportWatcher(parentRv, konveyorPresenter, beduinAdapter);
+                }
+            }
+        });
+    }
+
+    private static android.view.ViewGroup findEnclosingRecyclerView(android.view.View view) {
+        android.view.ViewParent parent = view.getParent();
+        int depth = 0;
+        while (parent != null && depth++ < 4) {
+            if (parent instanceof android.view.ViewGroup
+                    && isRecyclerViewClass(parent.getClass())) {
+                return (android.view.ViewGroup) parent;
+            }
+            parent = parent.getParent();
+        }
+        return null;
+    }
+
+    private static boolean isRecyclerViewClass(Class<?> cls) {
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            if ("androidx.recyclerview.widget.RecyclerView".equals(c.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void registerViewportWatcher(
+            android.view.ViewGroup recyclerView,
+            Object konveyorPresenter,
+            Object beduinAdapter) {
+        Object existing = recyclerView.getTag(VIEWPORT_WATCHER_TAG);
+        ViewportWatcher watcher;
+        if (existing instanceof ViewportWatcher) {
+            watcher = (ViewportWatcher) existing;
+            watcher.updateSource(konveyorPresenter, beduinAdapter);
+        } else {
+            watcher = new ViewportWatcher(recyclerView, konveyorPresenter, beduinAdapter);
+            recyclerView.setTag(VIEWPORT_WATCHER_TAG, watcher);
+            try {
+                recyclerView.getViewTreeObserver().addOnScrollChangedListener(watcher);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (beduinAdapter != null) {
+            beduinWatchers.put(beduinAdapter, new java.lang.ref.WeakReference<>(watcher));
+        }
+        lastActiveWatcher = new java.lang.ref.WeakReference<>(watcher);
+        if (isSellerIdFetchEnabled() && hasRealSellerBlocks()) {
+            watcher.scheduleScan();
+        }
+    }
+
+    public static void onSellerIdFetchSettingChanged(boolean enabled) {
+        if (!enabled) {
+            SellerIdFetcher.clearQueue();
+        } else {
+            triggerActiveViewportScan();
+        }
+    }
+
+    /**
+     * Watches a feed RecyclerView and, after scrolling settles, extracts ONLY
+     * the missing-seller-ID offer IDs currently visible on screen plus N
+     * lookahead rows below, forwarding them to {@link SellerIdFetcher}.
+     */
+    private static final class ViewportWatcher
+            implements android.view.ViewTreeObserver.OnScrollChangedListener, Runnable {
+        private final java.lang.ref.WeakReference<android.view.ViewGroup> recyclerRef;
+        private java.lang.ref.WeakReference<Object> konveyorPresenterRef;
+        private java.lang.ref.WeakReference<Object> beduinAdapterRef;
+
+        ViewportWatcher(
+                android.view.ViewGroup recyclerView,
+                Object konveyorPresenter,
+                Object beduinAdapter) {
+            this.recyclerRef = new java.lang.ref.WeakReference<>(recyclerView);
+            updateSource(konveyorPresenter, beduinAdapter);
+        }
+
+        void updateSource(Object konveyorPresenter, Object beduinAdapter) {
+            if (konveyorPresenter != null) {
+                this.konveyorPresenterRef = new java.lang.ref.WeakReference<>(konveyorPresenter);
+            }
+            if (beduinAdapter != null) {
+                this.beduinAdapterRef = new java.lang.ref.WeakReference<>(beduinAdapter);
+            }
+        }
+
+        @Override
+        public void onScrollChanged() {
+            if (!isSellerIdFetchEnabled() || !hasRealSellerBlocks()) {
+                return;
+            }
+            android.view.ViewGroup rv = recyclerRef.get();
+            if (rv == null || !rv.isShown()) {
+                return;
+            }
+            scheduleScan();
+        }
+
+        void scheduleScan() {
+            android.os.Handler h = viewportHandler();
+            h.removeCallbacks(this);
+            h.postDelayed(this, VIEWPORT_SCAN_DEBOUNCE_MS);
+        }
+
+        @Override
+        public void run() {
+            try {
+                android.view.ViewGroup rv = recyclerRef.get();
+                if (rv == null || !rv.isShown()) {
+                    return;
+                }
+                if (!isSellerIdFetchEnabled()
+                        || !hasRealSellerBlocks()
+                        || SellerIdFetcher.isCoolingDown()) {
+                    SellerIdFetcher.clearQueue();
+                    return;
+                }
+                Object beduinAdapter = beduinAdapterRef == null ? null : beduinAdapterRef.get();
+                Object presenter = konveyorPresenterRef == null ? null : konveyorPresenterRef.get();
+                if (beduinAdapter == null && presenter == null) {
+                    return;
+                }
+                int itemCount = adapterItemCount(rv, beduinAdapter, presenter);
+                if (itemCount <= 0) {
+                    return;
+                }
+                int[] rangeAndSpan = visibleRangeAndSpan(rv, itemCount);
+                int firstVisible = rangeAndSpan[0];
+                int lastVisible = rangeAndSpan[1];
+                int span = rangeAndSpan[2];
+                if (firstVisible < 0 || lastVisible < firstVisible) {
+                    return;
+                }
+                int lookaheadRows = sellerIdFetchLookaheadRows();
+                int lookaheadAdvertsTarget = lookaheadRows * span;
+                int maxScanPos = Math.min(itemCount - 1, lastVisible + lookaheadAdvertsTarget + 16);
+
+                List<String> missingIds = new ArrayList<>();
+                int lookaheadAdvertsSeen = 0;
+                for (int pos = firstVisible; pos <= maxScanPos; pos++) {
+                    if (pos > lastVisible && lookaheadAdvertsSeen >= lookaheadAdvertsTarget) {
+                        break;
+                    }
+                    Object item = itemAtPosition(beduinAdapter, presenter, pos);
+                    if (item == null) {
+                        continue;
+                    }
+                    if (beduinAdapter != null) {
+                        BeduinAdvertItem adv = beduinAdvertOf(item);
+                        if (adv == null) {
+                            continue;
+                        }
+                        if (pos > lastVisible) {
+                            lookaheadAdvertsSeen++;
+                        }
+                        if (needsSellerIdFetch(adv.id, adv.seller.getUserKey(), adv.seller.displayName)) {
+                            missingIds.add(adv.id);
+                        }
+                    } else {
+                        if (!isBlockableListingItem(item)) {
+                            continue;
+                        }
+                        if (pos > lastVisible) {
+                            lookaheadAdvertsSeen++;
+                        }
+                        String offerId = offerIdOf(item);
+                        String directKey = directSellerUserKeyOnly(item);
+                        String sellerName = sellerNameForBlocking(item);
+                        if (needsSellerIdFetch(offerId, directKey, sellerName)) {
+                            missingIds.add(offerId);
+                        }
+                    }
+                }
+                SellerIdFetcher.updateWindow(missingIds);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * Returns true only when an offer genuinely needs a network card fetch:
+     * it has a numeric offerId, is not already blocked by offerId or name,
+     * has no seller key in the feed item itself, and is not already cached.
+     */
+    private static boolean needsSellerIdFetch(String offerId, String directKey, String sellerName) {
+        if (isBlank(offerId) || !isAllDigits(offerId)) {
+            return false;
+        }
+        if (!isBlank(directKey)) {
+            return false;
+        }
+        if (isOfferBlocked(offerId)) {
+            return false;
+        }
+        if (hasSellerNameBlocks() && isSellerNameBlocked(sellerName)) {
+            return false;
+        }
+        synchronized (LOCK) {
+            if (!isBlank(seenOfferSellerKeys.get(offerId))) {
+                return false;
+            }
+        }
+        return SellerIdFetcher.getCachedUserKey(offerId) == null;
+    }
+
+    /** Reads only the seller key carried directly on a feed item (no cache/fallback). */
+    private static String directSellerUserKeyOnly(Object item) {
+        Object seller = sellerObjectOf(item);
+        if (seller == null) {
+            return null;
+        }
+        String key = callString(seller, "getUserKey");
+        if (!isBlank(key)) {
+            return key;
+        }
+        key = parseField(String.valueOf(seller), "userKey=");
+        return isBlank(key) ? null : key;
+    }
+
+    private static int adapterItemCount(
+            android.view.ViewGroup rv, Object beduinAdapter, Object presenter) {
+        if (beduinAdapter != null) {
+            try {
+                Object count = beduinAdapter.getClass().getMethod("getItemCount").invoke(beduinAdapter);
+                if (count instanceof Integer) {
+                    return (Integer) count;
+                }
+            } catch (Throwable ignored) {
+            }
+            List<?> list = beduinLists.get(beduinAdapter);
+            return list == null ? 0 : list.size();
+        }
+        try {
+            Object adapter = rv.getClass().getMethod("getAdapter").invoke(rv);
+            if (adapter != null) {
+                Object count = adapter.getClass().getMethod("getItemCount").invoke(adapter);
+                if (count instanceof Integer) {
+                    return (Integer) count;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (presenter != null) {
+            try {
+                Object count = presenter.getClass().getMethod("getCount").invoke(presenter);
+                if (count instanceof Integer) {
+                    return (Integer) count;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return 0;
+    }
+
+    private static Object itemAtPosition(Object beduinAdapter, Object presenter, int pos) {
+        if (beduinAdapter != null) {
+            return beduinItemAt(beduinAdapter, pos);
+        }
+        if (presenter == null || pos < 0) {
+            return null;
+        }
+        try {
+            return presenter.getClass().getMethod("getItem", int.class).invoke(presenter, pos);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Returns {firstVisiblePos, lastVisiblePos, spanCount} for any RecyclerView LayoutManager. */
+    private static int[] visibleRangeAndSpan(android.view.ViewGroup rv, int itemCount) {
+        int first = -1;
+        int last = -1;
+        int span = 2;
+        try {
+            Object lm = rv.getClass().getMethod("getLayoutManager").invoke(rv);
+            if (lm != null) {
+                try {
+                    Object s = lm.getClass().getMethod("getSpanCount").invoke(lm);
+                    if (s instanceof Integer && (Integer) s > 0) {
+                        span = (Integer) s;
+                    }
+                } catch (Throwable ignored) {
+                    span = 1;
+                }
+                try {
+                    Object f = lm.getClass().getMethod("findFirstVisibleItemPosition").invoke(lm);
+                    Object l = lm.getClass().getMethod("findLastVisibleItemPosition").invoke(lm);
+                    if (f instanceof Integer && l instanceof Integer) {
+                        first = (Integer) f;
+                        last = (Integer) l;
+                    }
+                } catch (Throwable ignored) {
+                    try {
+                        int[] fs = (int[]) lm.getClass()
+                                .getMethod("findFirstVisibleItemPositions", int[].class)
+                                .invoke(lm, (Object) null);
+                        int[] ls = (int[]) lm.getClass()
+                                .getMethod("findLastVisibleItemPositions", int[].class)
+                                .invoke(lm, (Object) null);
+                        if (fs != null && ls != null) {
+                            int min = Integer.MAX_VALUE;
+                            int max = -1;
+                            for (int v : fs) {
+                                if (v >= 0 && v < min) {
+                                    min = v;
+                                }
+                            }
+                            for (int v : ls) {
+                                if (v >= 0 && v > max) {
+                                    max = v;
+                                }
+                            }
+                            if (min != Integer.MAX_VALUE && max >= min) {
+                                first = min;
+                                last = max;
+                            }
+                        }
+                    } catch (Throwable ignored2) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (first < 0 || last < first) {
+            try {
+                java.lang.reflect.Method posMethod =
+                        rv.getClass().getMethod("getChildAdapterPosition", android.view.View.class);
+                int min = Integer.MAX_VALUE;
+                int max = -1;
+                for (int i = 0; i < rv.getChildCount(); i++) {
+                    Object p = posMethod.invoke(rv, rv.getChildAt(i));
+                    if (p instanceof Integer) {
+                        int val = (Integer) p;
+                        if (val >= 0) {
+                            if (val < min) min = val;
+                            if (val > max) max = val;
+                        }
+                    }
+                }
+                if (min != Integer.MAX_VALUE && max >= min) {
+                    first = min;
+                    last = max;
+                    span = 2;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (first >= itemCount) {
+            first = itemCount - 1;
+        }
+        if (last >= itemCount) {
+            last = itemCount - 1;
+        }
+        return new int[] {first, last, Math.max(1, span)};
     }
 
     /**

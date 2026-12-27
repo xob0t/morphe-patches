@@ -85,6 +85,29 @@ public final class MorpheSettings {
         }
     }
 
+    public static int getInt(String key, int defaultValue) {
+        SharedPreferences prefs = prefs();
+        if (prefs == null || key == null) {
+            return defaultValue;
+        }
+        try {
+            return prefs.getInt(key, defaultValue);
+        } catch (Throwable t) {
+            return defaultValue;
+        }
+    }
+
+    public static void setInt(String key, int value) {
+        SharedPreferences prefs = prefs();
+        if (prefs == null || key == null) {
+            return;
+        }
+        try {
+            prefs.edit().putInt(key, value).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** Restores every Morphe toggle to its registered default. Feature data such
      *  as the blacklist is stored separately and is intentionally preserved. */
     public static void resetPreferences() {
@@ -1098,9 +1121,10 @@ public final class MorpheSettings {
     /**
      * Konveyor adapter-presenter bind hook. Wires our injected Settings row to open
      * the Morphe settings screen; everything else is delegated to the blacklist
-     * feature's advert handler (long-press to block, collapse blocked tiles).
+     * feature's advert handler (long-press to block, collapse blocked tiles,
+     * optional viewport-windowed seller-ID lookup).
      */
-    public static void onBind(Object viewHolder, Object item) {
+    public static void onBind(Object presenter, Object viewHolder, int position, Object item) {
         try {
             if (viewHolder == null || item == null) {
                 return;
@@ -1114,8 +1138,12 @@ public final class MorpheSettings {
         updateKindnessBanner(viewHolder);
         // Collapse the leftover "Реклама скрыта" empty-ad stub (ads are removed).
         AdCleanup.onBind(viewHolder);
-        Blacklist.onBindAdvert(viewHolder, item);
+        Blacklist.onBindAdvert(presenter, viewHolder, position, item);
         app.avito.sellerfilter.ProfessionalSellerFilter.onBind(viewHolder, item);
+    }
+
+    public static void onBind(Object viewHolder, Object item) {
+        onBind(null, viewHolder, -1, item);
     }
 
     private static void wireSettingsRow(final android.view.View root) {
