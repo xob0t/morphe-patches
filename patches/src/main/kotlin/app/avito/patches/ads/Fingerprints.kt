@@ -101,3 +101,15 @@ object UserAdvertsItemsCollectorFingerprint : Fingerprint(
         ),
     ),
 )
+
+/**
+ * Matches `SuggestResponse.getResult()` on the unobfuscated `/api/20/suggest`
+ * network model — the single entry point feeding `SearchSuggestFragment` for
+ * both empty-query (history/promo) and typed search suggestions.
+ */
+object SuggestResponseResultFingerprint : Fingerprint(
+    definingClass = "Lcom/avito/android/remote/model/SuggestResponse;",
+    name = "getResult",
+    returnType = "Ljava/util/List;",
+    parameters = emptyList(),
+)
