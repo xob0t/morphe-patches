@@ -1,3 +1,9 @@
+## [1.16.0-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.15.5...v1.16.0-dev.1) (2026-12-27)
+
+### ✨ New Features
+
+* **avito:** add experimental viewport-windowed seller-ID fetching to Block listings ([#220](https://github.com/xob0t/morphe-patches/issues/220)) ([99a5a60](https://github.com/xob0t/morphe-patches/commit/99a5a60d4900f32831492a5bc384c4b08f15bbaa))
+
 ## [1.15.5-dev.3](https://github.com/xob0t/morphe-patches/compare/v1.15.5-dev.2...v1.15.5-dev.3) (2026-12-26)
 
 ### 🐛 Bug Fixes
