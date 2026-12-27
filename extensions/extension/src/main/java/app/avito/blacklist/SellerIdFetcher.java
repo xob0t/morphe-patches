@@ -1220,7 +1220,8 @@ public final class SellerIdFetcher {
                 while (keys.hasNext()) {
                     String key = keys.next();
                     if (key == null || isSkippedComponentField(key)
-                            || (!"components".equals(key) && isSkippedBeduinParamKey(key))) {
+                            || (!"components".equals(key) && !"items".equals(key)
+                                    && isSkippedBeduinParamKey(key))) {
                         continue;
                     }
                     Object child = obj.opt(key);
