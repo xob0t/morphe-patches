@@ -1,3 +1,9 @@
+## [1.16.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.16.0-dev.1...v1.16.0-dev.2) (2026-12-27)
+
+### ✨ New Features
+
+* **avito:** hide ad and promo suggestions in search ([#222](https://github.com/xob0t/morphe-patches/issues/222)) ([1c6efd0](https://github.com/xob0t/morphe-patches/commit/1c6efd05fb03006c37ce82b49071502df67c2de8))
+
 ## [1.16.0-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.15.5...v1.16.0-dev.1) (2026-12-27)
 
 ### ✨ New Features
