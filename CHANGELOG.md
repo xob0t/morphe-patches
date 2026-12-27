@@ -1,9 +1,8 @@
-## [1.16.0](https://github.com/xob0t/morphe-patches/compare/v1.15.5...v1.16.0) (2026-12-27)
+## [1.16.1-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.16.0...v1.16.1-dev.1) (2026-12-27)
 
-### ✨ New Features
+### 🐛 Bug Fixes
 
-* **avito:** add experimental viewport-windowed seller-ID fetching to Block listings ([#220](https://github.com/xob0t/morphe-patches/issues/220)) ([99a5a60](https://github.com/xob0t/morphe-patches/commit/99a5a60d4900f32831492a5bc384c4b08f15bbaa))
-* **avito:** hide ad and promo suggestions in search ([#222](https://github.com/xob0t/morphe-patches/issues/222)) ([1c6efd0](https://github.com/xob0t/morphe-patches/commit/1c6efd05fb03006c37ce82b49071502df67c2de8))
+* **avito:** parse Beduin v2 item cards when fetching seller IDs ([#223](https://github.com/xob0t/morphe-patches/issues/223)) ([ab284db](https://github.com/xob0t/morphe-patches/commit/ab284db9513dd2d3f3d82e0365f2b6ef4668b561))
 
 ## [1.16.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.16.0-dev.1...v1.16.0-dev.2) (2026-12-27)
 

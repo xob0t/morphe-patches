@@ -80,11 +80,40 @@ public final class SellerIdFetcher {
     private static final int MAX_PRIMARY_KEY_INSPECTIONS = 5;
 
     private static final Pattern USER_KEY_QUERY_PATTERN =
-            Pattern.compile("[?&]userKey=([0-9a-fA-F]{16,64})");
+            Pattern.compile("[?&](?:userKey|sellerHash)=([0-9a-fA-F]{16,64})(?:&|#|$)");
     private static final Pattern USER_PROFILE_PATH_PATTERN =
-            Pattern.compile("/user/([0-9a-fA-F]{16,64})(?:/|\\?|$)");
+            Pattern.compile("/user/([0-9a-fA-F]{16,64})(?:/|\\?|#|$)");
     private static final Pattern API_KEY_QUERY_PATTERN =
             Pattern.compile("[?&]key=([^&#]+)");
+
+    private static final int MAX_CARD_JSON_CHARS = 4 * 1024 * 1024;
+    private static final String[] DIRECT_KEY_FIELDS = {
+            "userHash", "userHashId", "sellerHashId", "hashUserId", "userKey", "user_key"
+    };
+    private static final String[] LINK_KEY_FIELDS = {
+            "link", "uri", "profileDeeplink", "publicProfileDeeplink",
+            "deeplink", "profileUrl", "profileURL"
+    };
+    private static final String[] EXPLICIT_SELLER_NAME_FIELDS = {
+            "sellerName", "name", "displayName"
+    };
+    private static final String[] ITEM_ID_FIELDS = {
+            "itemId", "advertId", "offerId", "iid"
+    };
+    private static final String[] NESTED_ITEM_CONTAINERS = {
+            "item", "advert", "offer", "analytics"
+    };
+    private static final String[] SELLER_NAME_SUBOBJECTS = {
+            "info", "content", "params"
+    };
+    private static final String[] BEDUIN_SELLER_BLOCKS = {
+            "sellerBottomBlock", "sellerInfoBottom", "sellerTop", "sellerTopBlock",
+            "sellerBlock", "seller", "sellerProfile", "sellerInfo",
+            "sellerStatusBlock", "employerBlock", "companyBlock"
+    };
+    private static final int MAX_BEDUIN_PARAM_DEPTH = 6;
+    private static final int MAX_BEDUIN_PARAM_NODES = 600;
+    private static final int MAX_BEDUIN_COMPONENT_NODES = 2500;
 
     public static final class SellerIdentity {
         public final String userKey;
@@ -759,7 +788,7 @@ public final class SellerIdFetcher {
             }
 
             consecutiveErrors.set(0);
-            SellerIdentity identity = parseSellerFromCardJson(body);
+            SellerIdentity identity = parseSellerFromCardJson(body, offerId);
             if (identity == null) {
                 markNegative(offerId);
                 return null;
@@ -809,58 +838,601 @@ public final class SellerIdFetcher {
     }
 
     static SellerIdentity parseSellerFromCardJson(String jsonText) {
-        if (jsonText == null || jsonText.isEmpty()) {
+        return parseSellerFromCardJson(jsonText, null);
+    }
+
+    static SellerIdentity parseSellerFromCardJson(String jsonText, String expectedOfferId) {
+        if (jsonText == null || jsonText.isEmpty() || jsonText.length() > MAX_CARD_JSON_CHARS) {
             return null;
         }
         try {
             JSONObject root = new JSONObject(jsonText);
-            JSONObject mobile = null;
             JSONObject success = root.optJSONObject("success");
+
+            // 1. Legacy mobile & mobile-web card formats:
+            //    success.mobile.seller, root.seller, or success.mav.v*.seller
+            SellerIdentity legacy = parseLegacySeller(root, success);
+            if (legacy != null) {
+                return legacy;
+            }
+
+            // 2. Beduin v2 item cards (Вакансии, Мотоциклы, Готовый бизнес,
+            //    A/B-bucketed Автомобили, etc.): success.view.scenario.beduin.main
             if (success != null) {
-                mobile = success.optJSONObject("mobile");
+                return parseBeduinCardSeller(success, expectedOfferId);
             }
-            JSONObject seller = mobile != null ? mobile.optJSONObject("seller") : null;
-            if (seller == null) {
-                seller = root.optJSONObject("seller");
-            }
-            if (seller == null) {
-                return null;
-            }
-            String userKey = extractUserKey(seller);
-            if (userKey == null) {
-                return null;
-            }
-            String name = sanitizeName(seller.optString("name", null));
-            if (name == null) {
-                name = sanitizeName(seller.optString("displayName", null));
-            }
-            return new SellerIdentity(userKey, name);
+            return null;
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static SellerIdentity parseLegacySeller(JSONObject root, JSONObject success) {
+        if (success != null) {
+            JSONObject mobile = success.optJSONObject("mobile");
+            SellerIdentity id = extractIdentityFromSellerObject(
+                    mobile != null ? mobile.optJSONObject("seller") : null, true);
+            if (id != null) {
+                return id;
+            }
+            JSONObject mav = success.optJSONObject("mav");
+            if (mav != null) {
+                Iterator<String> keys = mav.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    if (k != null && k.startsWith("v")) {
+                        JSONObject ver = mav.optJSONObject(k);
+                        id = extractIdentityFromSellerObject(
+                                ver != null ? ver.optJSONObject("seller") : null, true);
+                        if (id != null) {
+                            return id;
+                        }
+                    }
+                }
+            }
+        }
+        return extractIdentityFromSellerObject(root.optJSONObject("seller"), true);
+    }
+
+    private static SellerIdentity extractIdentityFromSellerObject(
+            JSONObject seller, boolean allowTitleAsName) {
+        if (seller == null) {
+            return null;
+        }
+        String userKey = extractUserKey(seller);
+        if (userKey == null) {
+            return null;
+        }
+        String name = extractSellerName(seller, allowTitleAsName);
+        return new SellerIdentity(userKey, name);
+    }
+
+    private static SellerIdentity parseBeduinCardSeller(
+            JSONObject success, String expectedOfferId) {
+        JSONObject view = success.optJSONObject("view");
+        if (view == null) {
+            return null;
+        }
+        JSONObject scenario = view.optJSONObject("scenario");
+        JSONObject beduin = scenario != null ? scenario.optJSONObject("beduin") : null;
+        JSONObject main = beduin != null ? beduin.optJSONObject("main") : null;
+        if (main == null) {
+            return null;
+        }
+
+        String userKey = null;
+        String sellerName = null;
+        boolean sawNamedSellerBlock = false;
+
+        JSONObject params = main.optJSONObject("params");
+        if (params != null) {
+            // 2a. Named seller blocks (Вакансии sellerBottomBlock/sellerStatusBlock,
+            //     Транспорт sellerInfoBottom/sellerTop, Бизнес seller/sellerProfile, etc.).
+            for (String blockName : BEDUIN_SELLER_BLOCKS) {
+                JSONObject block = params.optJSONObject(blockName);
+                if (block == null) {
+                    continue;
+                }
+                sawNamedSellerBlock = true;
+                if (userKey == null) {
+                    userKey = extractUserKeyDeep(block, 0, expectedOfferId, new int[] {80});
+                }
+                if (sellerName == null) {
+                    boolean allowTitle = !"sellerStatusBlock".equals(blockName);
+                    sellerName = extractSellerName(block, allowTitle);
+                }
+                if (userKey != null && sellerName != null) {
+                    return new SellerIdentity(userKey, sellerName);
+                }
+            }
+
+            // 2b. Analytics / metadata blocks (e.g. analytics.user_key, metadata.sellerHashId).
+            if (userKey == null) {
+                userKey = extractUserKey(params.optJSONObject("analytics"));
+            }
+            if (userKey == null) {
+                userKey = extractUserKey(params.optJSONObject("metadata"));
+            }
+
+            // 2c. Minified (a/b/c) or renamed Beduin params scan — only when userKey is
+            //     still missing, skipping recommendations/complementary/viewer/buyer and
+            //     foreign-item subtrees.
+            if (userKey == null) {
+                String[] found = new String[] {null, sellerName};
+                int[] budget = new int[] {MAX_BEDUIN_PARAM_NODES};
+                scanBeduinParams(params, null, 0, expectedOfferId, budget, found);
+                userKey = found[0];
+                if (sellerName == null) {
+                    sellerName = found[1];
+                }
+            }
+        }
+
+        // 2d. Inlined Beduin seller widgets inside main.rootComponent (BFS so top-level
+        //     ItemCardSellerTop / ItemCardSellerBottom are reached before deep subtrees).
+        //     Only runs when userKey is missing, or when sellerName is missing on a
+        //     minified card that had no named seller blocks in main.params.
+        if (userKey == null || (sellerName == null && !sawNamedSellerBlock)) {
+            JSONObject rootComponent = main.optJSONObject("rootComponent");
+            if (rootComponent != null) {
+                String[] found = new String[] {userKey, sellerName};
+                scanBeduinSellerComponentsBfs(rootComponent, expectedOfferId, found);
+                userKey = found[0];
+                sellerName = found[1];
+            }
+        }
+
+        return userKey == null ? null : new SellerIdentity(userKey, sellerName);
+    }
+
+    private static void scanBeduinParams(
+            Object node,
+            String parentKey,
+            int depth,
+            String expectedOfferId,
+            int[] budget,
+            String[] found) {
+        if (node == null || depth > MAX_BEDUIN_PARAM_DEPTH || budget[0] <= 0 || found[0] != null) {
+            return;
+        }
+        budget[0]--;
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            if (isForeignItemObject(obj, expectedOfferId)) {
+                return;
+            }
+            String localKey = extractUserKey(obj);
+            if (localKey != null) {
+                found[0] = localKey;
+            }
+            if (found[1] == null) {
+                String explicitSellerName = sanitizeName(optTextStrict(obj, "sellerName"));
+                if (explicitSellerName != null) {
+                    found[1] = explicitSellerName;
+                } else if (isSellerBlockKey(parentKey)) {
+                    found[1] = extractSellerName(obj, true);
+                }
+            }
+            if (found[0] != null) {
+                return;
+            }
+            // Visit seller-named keys before generic/minified keys.
+            List<String> priorityKeys = null;
+            List<String> otherKeys = null;
+            Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                if (key == null || isSkippedBeduinParamKey(key)) {
+                    continue;
+                }
+                Object child = obj.opt(key);
+                if (child instanceof JSONObject) {
+                    if (isSellerBlockKey(key)) {
+                        if (priorityKeys == null) priorityKeys = new ArrayList<>(4);
+                        priorityKeys.add(key);
+                    } else {
+                        if (otherKeys == null) otherKeys = new ArrayList<>(8);
+                        otherKeys.add(key);
+                    }
+                } else if (child instanceof org.json.JSONArray && depth > 0) {
+                    if (otherKeys == null) otherKeys = new ArrayList<>(8);
+                    otherKeys.add(key);
+                }
+            }
+            if (priorityKeys != null) {
+                for (int i = 0; i < priorityKeys.size() && budget[0] > 0 && found[0] == null; i++) {
+                    String key = priorityKeys.get(i);
+                    scanBeduinParams(obj.opt(key), key, depth + 1, expectedOfferId, budget, found);
+                }
+            }
+            if (otherKeys != null) {
+                for (int i = 0; i < otherKeys.size() && budget[0] > 0 && found[0] == null; i++) {
+                    String key = otherKeys.get(i);
+                    scanBeduinParams(obj.opt(key), key, depth + 1, expectedOfferId, budget, found);
+                }
+            }
+        } else if (node instanceof org.json.JSONArray) {
+            org.json.JSONArray arr = (org.json.JSONArray) node;
+            int limit = Math.min(arr.length(), 12);
+            for (int i = 0; i < limit && budget[0] > 0 && found[0] == null; i++) {
+                Object child = arr.opt(i);
+                if (child instanceof JSONObject) {
+                    scanBeduinParams(child, parentKey, depth + 1, expectedOfferId, budget, found);
+                }
+            }
+        }
+    }
+
+    private static boolean isSellerBlockKey(String key) {
+        if (key == null) {
+            return false;
+        }
+        String lower = key.toLowerCase(Locale.ROOT);
+        boolean mentionsSeller = lower.contains("seller")
+                || lower.contains("employer")
+                || lower.contains("company");
+        if (!mentionsSeller) {
+            return false;
+        }
+        return !lower.contains("button")
+                && !lower.contains("action")
+                && !lower.contains("badge")
+                && !lower.contains("rating")
+                && !lower.contains("review")
+                && !lower.contains("subscribe")
+                && !lower.contains("notif")
+                && !lower.contains("status")
+                && !lower.contains("online")
+                && !lower.contains("avatar")
+                && !lower.contains("icon")
+                && !lower.contains("style")
+                && !lower.contains("analytics")
+                && !lower.contains("tariff")
+                && !lower.contains("offer")
+                && !lower.contains("phone")
+                && !lower.contains("chat")
+                && !lower.contains("message")
+                && !lower.contains("banner")
+                && !lower.contains("promo")
+                && !lower.contains("teaser");
+    }
+
+    private static boolean isSkippedBeduinParamKey(String key) {
+        String lower = key.toLowerCase(Locale.ROOT);
+        String compact = lower.replace("_", "").replace("-", "");
+        return compact.contains("recommend")
+                || compact.contains("complementary")
+                || compact.contains("similar")
+                || compact.contains("related")
+                || compact.contains("suggest")
+                || compact.contains("viewer")
+                || compact.contains("buyer")
+                || compact.contains("review")
+                || compact.contains("comment")
+                || compact.contains("feedback")
+                || compact.contains("currentuser")
+                || compact.contains("myprofile")
+                || compact.contains("snippet")
+                || compact.contains("carousel")
+                || compact.contains("otheritem")
+                || compact.contains("moreitem")
+                || compact.contains("crosssell")
+                || compact.contains("upsell")
+                || compact.contains("alternative")
+                || compact.contains("promo")
+                || compact.contains("banner")
+                || compact.startsWith("abuse")
+                || compact.startsWith("seo")
+                || compact.startsWith("gallery")
+                || compact.startsWith("description")
+                || compact.startsWith("parameter")
+                || compact.startsWith("address")
+                || compact.startsWith("geo")
+                || compact.startsWith("credit")
+                || compact.startsWith("delivery")
+                || compact.startsWith("journal")
+                || compact.startsWith("badge")
+                || compact.startsWith("auth")
+                || compact.startsWith("account")
+                || compact.startsWith("session")
+                || compact.startsWith("chat")
+                || compact.startsWith("messenger")
+                || compact.equals("author")
+                || compact.equals("items")
+                || compact.equals("adverts")
+                || compact.equals("offers")
+                || compact.equals("functions")
+                || compact.equals("components");
+    }
+
+    private static boolean isForeignItemObject(JSONObject obj, String expectedOfferId) {
+        if (expectedOfferId == null || expectedOfferId.isEmpty() || obj == null) {
+            return false;
+        }
+        if (hasForeignItemId(obj, expectedOfferId)) {
+            return true;
+        }
+        for (String container : NESTED_ITEM_CONTAINERS) {
+            JSONObject nested = obj.optJSONObject(container);
+            if (nested != null && hasForeignItemId(nested, expectedOfferId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasForeignItemId(JSONObject obj, String expectedOfferId) {
+        for (String field : ITEM_ID_FIELDS) {
+            Object raw = obj.opt(field);
+            if (raw == null || raw == JSONObject.NULL) {
+                continue;
+            }
+            String candidate = null;
+            if (raw instanceof Number) {
+                long v = ((Number) raw).longValue();
+                if (v >= 10000L) {
+                    candidate = String.valueOf(v);
+                }
+            } else if (raw instanceof String) {
+                String s = ((String) raw).trim();
+                if (s.length() >= 5 && isNumericOfferId(s)) {
+                    candidate = s;
+                }
+            }
+            if (candidate != null && !expectedOfferId.equals(candidate)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void scanBeduinSellerComponentsBfs(
+            JSONObject rootComponent, String expectedOfferId, String[] found) {
+        ArrayDeque<Object> queue = new ArrayDeque<>();
+        queue.add(rootComponent);
+        int budget = MAX_BEDUIN_COMPONENT_NODES;
+        while (!queue.isEmpty() && budget-- > 0 && (found[0] == null || found[1] == null)) {
+            Object node = queue.pollFirst();
+            if (node instanceof JSONObject) {
+                JSONObject obj = (JSONObject) node;
+                if (isForeignItemObject(obj, expectedOfferId)) {
+                    continue;
+                }
+                String compType = optStringStrict(obj, "componentType");
+                if (compType != null && !compType.isEmpty()) {
+                    String lowerType = compType.toLowerCase(Locale.ROOT);
+                    if (isSkippedComponentType(lowerType)) {
+                        continue;
+                    }
+                    if (isSellerComponentType(lowerType)) {
+                        if (found[0] == null) {
+                            found[0] = extractUserKeyDeep(obj, 0, expectedOfferId, new int[] {80});
+                        }
+                        if (found[1] == null) {
+                            found[1] = extractSellerName(obj, true);
+                        }
+                        if (found[0] != null && found[1] != null) {
+                            return;
+                        }
+                    }
+                }
+                Iterator<String> keys = obj.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    if (key == null || isSkippedComponentField(key)
+                            || (!"components".equals(key) && !"items".equals(key)
+                                    && isSkippedBeduinParamKey(key))) {
+                        continue;
+                    }
+                    Object child = obj.opt(key);
+                    if (child instanceof JSONObject || child instanceof org.json.JSONArray) {
+                        queue.addLast(child);
+                    }
+                }
+            } else if (node instanceof org.json.JSONArray) {
+                org.json.JSONArray arr = (org.json.JSONArray) node;
+                int limit = Math.min(arr.length(), 40);
+                for (int i = 0; i < limit; i++) {
+                    Object child = arr.opt(i);
+                    if (child instanceof JSONObject || child instanceof org.json.JSONArray) {
+                        queue.addLast(child);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isSkippedComponentType(String lowerType) {
+        String compact = lowerType.replace("_", "").replace("-", "");
+        return compact.contains("complementary")
+                || compact.contains("recommend")
+                || compact.contains("similar")
+                || compact.contains("related")
+                || compact.contains("suggest")
+                || compact.contains("carousel")
+                || compact.contains("snippet")
+                || compact.contains("crosssell")
+                || compact.contains("upsell")
+                || compact.contains("review")
+                || compact.contains("comment")
+                || compact.contains("viewer")
+                || compact.contains("buyer")
+                || compact.contains("gallery")
+                || compact.contains("description")
+                || compact.contains("parameter")
+                || compact.contains("address")
+                || compact.contains("credit")
+                || compact.contains("delivery")
+                || compact.contains("qna");
+    }
+
+    private static boolean isSellerComponentType(String lowerType) {
+        if (!lowerType.contains("seller") && !lowerType.contains("employer")) {
+            return false;
+        }
+        return !lowerType.contains("button")
+                && !lowerType.contains("action")
+                && !lowerType.contains("badge")
+                && !lowerType.contains("rating")
+                && !lowerType.contains("star")
+                && !lowerType.contains("subscribe")
+                && !lowerType.contains("avatar")
+                && !lowerType.contains("icon")
+                && !lowerType.contains("status")
+                && !lowerType.contains("notif")
+                && !lowerType.contains("banner")
+                && !lowerType.contains("promo");
+    }
+
+    private static boolean isSkippedComponentField(String key) {
+        return "styles".equals(key)
+                || "padding".equals(key)
+                || "margin".equals(key)
+                || "theme".equals(key)
+                || "avatarSrc".equals(key)
+                || "imageSrcSet".equals(key)
+                || "images".equals(key)
+                || "badges".equals(key)
+                || "conditions".equals(key)
+                || "layoutParams".equals(key)
+                || "analyticsSnapshot".equals(key);
+    }
+
+    private static String extractUserKeyDeep(
+            Object node, int depth, String expectedOfferId, int[] budget) {
+        if (node == null || depth > 5 || budget[0] <= 0) {
+            return null;
+        }
+        budget[0]--;
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            if (isForeignItemObject(obj, expectedOfferId)) {
+                return null;
+            }
+            String direct = extractUserKey(obj);
+            if (direct != null) {
+                return direct;
+            }
+            Iterator<String> keys = obj.keys();
+            while (keys.hasNext() && budget[0] > 0) {
+                String key = keys.next();
+                if (key == null || "badges".equals(key) || isSkippedBeduinParamKey(key)) {
+                    continue;
+                }
+                Object child = obj.opt(key);
+                if (child instanceof JSONObject) {
+                    String nested = extractUserKeyDeep(child, depth + 1, expectedOfferId, budget);
+                    if (nested != null) {
+                        return nested;
+                    }
+                } else if (child instanceof org.json.JSONArray) {
+                    // Don't charge an extra depth level for array wrappers (e.g. onTap/actions[]).
+                    String nested = extractUserKeyDeep(child, depth, expectedOfferId, budget);
+                    if (nested != null) {
+                        return nested;
+                    }
+                }
+            }
+        } else if (node instanceof org.json.JSONArray) {
+            org.json.JSONArray arr = (org.json.JSONArray) node;
+            int limit = Math.min(arr.length(), 10);
+            for (int i = 0; i < limit && budget[0] > 0; i++) {
+                Object child = arr.opt(i);
+                if (child instanceof JSONObject) {
+                    String nested = extractUserKeyDeep(child, depth + 1, expectedOfferId, budget);
+                    if (nested != null) {
+                        return nested;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String extractSellerName(JSONObject obj, boolean allowTitle) {
+        if (obj == null) {
+            return null;
+        }
+        // Prefer explicit seller name fields across obj and info/content/params before "title".
+        for (String field : EXPLICIT_SELLER_NAME_FIELDS) {
+            String value = sanitizeName(optTextStrict(obj, field));
+            if (value != null) {
+                return value;
+            }
+        }
+        for (String subKey : SELLER_NAME_SUBOBJECTS) {
+            JSONObject sub = obj.optJSONObject(subKey);
+            if (sub != null) {
+                for (String field : EXPLICIT_SELLER_NAME_FIELDS) {
+                    String value = sanitizeName(optTextStrict(sub, field));
+                    if (value != null) {
+                        return value;
+                    }
+                }
+            }
+        }
+        if (allowTitle) {
+            String title = sanitizeName(optTextStrict(obj, "title"));
+            if (title != null) {
+                return title;
+            }
+            for (String subKey : SELLER_NAME_SUBOBJECTS) {
+                JSONObject sub = obj.optJSONObject(subKey);
+                if (sub != null) {
+                    String subTitle = sanitizeName(optTextStrict(sub, "title"));
+                    if (subTitle != null) {
+                        return subTitle;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String optStringStrict(JSONObject obj, String key) {
+        if (obj == null || key == null) {
+            return null;
+        }
+        Object value = obj.opt(key);
+        return value instanceof String ? (String) value : null;
+    }
+
+    private static String optTextStrict(JSONObject obj, String key) {
+        if (obj == null || key == null) {
+            return null;
+        }
+        Object value = obj.opt(key);
+        if (value instanceof String) {
+            return (String) value;
+        }
+        if (value instanceof JSONObject) {
+            Object text = ((JSONObject) value).opt("text");
+            if (text instanceof String) {
+                return (String) text;
+            }
+        }
+        return null;
     }
 
     static String extractUserKey(JSONObject seller) {
         if (seller == null) {
             return null;
         }
-        String[] directFields = {"userHash", "userHashId", "userKey", "user_key"};
-        for (String field : directFields) {
-            String value = seller.optString(field, null);
+        for (String field : DIRECT_KEY_FIELDS) {
+            String value = optStringStrict(seller, field);
             if (isHexUserKey(value)) {
                 return value.trim().toLowerCase(Locale.ROOT);
             }
         }
-        String[] linkFields = {"link", "uri", "profileUrl", "profileURL"};
-        for (String field : linkFields) {
-            String key = extractUserKeyFromLink(seller.optString(field, null));
+        for (String field : LINK_KEY_FIELDS) {
+            String key = extractUserKeyFromLink(optStringStrict(seller, field));
             if (key != null) {
                 return key;
             }
         }
         JSONObject publicProfile = seller.optJSONObject("publicProfile");
         if (publicProfile != null) {
-            String key = extractUserKeyFromLink(publicProfile.optString("link", null));
+            String key = extractUserKeyFromLink(optStringStrict(publicProfile, "link"));
             if (key != null) {
                 return key;
             }
@@ -921,7 +1493,16 @@ public final class SellerIdFetcher {
             return null;
         }
         String cleaned = name.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').trim();
-        return cleaned.isEmpty() || "null".equalsIgnoreCase(cleaned) ? null : cleaned;
+        if (cleaned.isEmpty()
+                || "null".equalsIgnoreCase(cleaned)
+                || cleaned.startsWith("{")
+                || cleaned.startsWith("[")
+                || cleaned.contains("{{")
+                || cleaned.contains("@{")
+                || cleaned.contains("${")) {
+            return null;
+        }
+        return cleaned;
     }
 
     // ---------------------------------------------------------------------
