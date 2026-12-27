@@ -585,6 +585,7 @@ public final class SellerIdFetcher {
     }
 
     private static void workerLoop() {
+        boolean counted = true;
         try {
             awaitDiskCacheLoaded();
             while (true) {
@@ -594,9 +595,13 @@ public final class SellerIdFetcher {
                             || !Blacklist.hasRealSellerBlocks()) {
                         activeWindows.clear();
                         pendingQueue.clear();
+                        activeWorkers--;
+                        counted = false;
                         return;
                     }
                     if (pendingQueue.isEmpty()) {
+                        activeWorkers--;
+                        counted = false;
                         return;
                     }
                 }
@@ -614,6 +619,8 @@ public final class SellerIdFetcher {
                             || !Blacklist.hasRealSellerBlocks()) {
                         activeWindows.clear();
                         pendingQueue.clear();
+                        activeWorkers--;
+                        counted = false;
                         return;
                     }
                     String next = null;
@@ -628,6 +635,8 @@ public final class SellerIdFetcher {
                         }
                     }
                     if (next == null) {
+                        activeWorkers--;
+                        counted = false;
                         return;
                     }
                     offerId = next;
@@ -646,8 +655,22 @@ public final class SellerIdFetcher {
                 }
             }
         } finally {
-            synchronized (QUEUE_LOCK) {
-                activeWorkers--;
+            if (counted) {
+                int respawn = 0;
+                synchronized (QUEUE_LOCK) {
+                    activeWorkers--;
+                    if (activeWorkers == 0
+                            && !pendingQueue.isEmpty()
+                            && !isCoolingDown()
+                            && Blacklist.isSellerIdFetchEnabled()
+                            && Blacklist.hasRealSellerBlocks()) {
+                        activeWorkers++;
+                        respawn = 1;
+                    }
+                }
+                if (respawn > 0) {
+                    spawnWorkers(respawn);
+                }
             }
         }
     }
@@ -1017,11 +1040,15 @@ public final class SellerIdFetcher {
 
         if (!loadedEntries.isEmpty()) {
             synchronized (CACHE_LOCK) {
-                // Keep any fresher entries already populated in memory on top of disk entries.
-                for (Map.Entry<String, SellerIdentity> entry : loadedEntries.entrySet()) {
-                    if (!cache.containsKey(entry.getKey())) {
-                        cache.put(entry.getKey(), entry.getValue());
-                    }
+                // Insert disk entries first, then re-apply fresher in-memory entries
+                // at the MRU tail so cold-start entries are never evicted by older disk data.
+                if (cache.isEmpty()) {
+                    cache.putAll(loadedEntries);
+                } else {
+                    LinkedHashMap<String, SellerIdentity> fresher = new LinkedHashMap<>(cache);
+                    cache.clear();
+                    cache.putAll(loadedEntries);
+                    cache.putAll(fresher);
                 }
             }
         }

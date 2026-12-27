@@ -365,7 +365,7 @@ public final class Blacklist {
     }
 
     /** Whether any explicit name block exists (cheap pre-check before resolving names). */
-    private static boolean hasSellerNameBlocks() {
+    static boolean hasSellerNameBlocks() {
         return !blockedSellerNames().isEmpty();
     }
 
@@ -594,14 +594,20 @@ public final class Blacklist {
             return false;
         }
         ensureLoaded();
+        boolean added;
         synchronized (LOCK) {
             if (blockedSellers.add(userKey)) {
                 sellerTimes.put(userKey, System.currentTimeMillis());
                 persist();
-                return true;
+                added = true;
+            } else {
+                added = false;
             }
-            return false;
         }
+        if (added && SellerIdFetcher.isHexUserKey(userKey)) {
+            ViewportSellerWatcher.triggerActiveScan();
+        }
+        return added;
     }
 
     /** Block a seller and capture their display name for the manager label (used
@@ -1127,48 +1133,6 @@ public final class Blacklist {
             });
         }
         final android.content.Context dialogCtx = ctx;
-        final Runnable blockByNameFlow = fallbackNameKey == null ? null : new Runnable() {
-            @Override
-            public void run() {
-                final Runnable blockByName = new Runnable() {
-                    @Override
-                    public void run() {
-                        addSeller(fallbackNameKey);
-                        putSellerLabel(fallbackNameKey, sellerNameFinal);
-                        putSellerLink(fallbackNameKey, itemLinkOf(item));
-                        collapseMatching(false, fallbackNameKey);
-                        String who = isBlank(sellerNameFinal) ? "Продавец" : sellerNameFinal;
-                        undoBar(root, who + " скрыт по имени", "common_ic_block_user_24",
-                                new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        removeSeller(fallbackNameKey);
-                                        restoreMatching(false, fallbackNameKey);
-                                    }
-                                });
-                    }
-                };
-                if (isNameBlockWarningOff()) {
-                    blockByName.run();
-                    return;
-                }
-                final android.widget.CheckBox dontShow = dontShowAgainBox(dialogCtx);
-                java.util.List<String> confirmLabels = new ArrayList<>();
-                java.util.List<Runnable> confirmActions = new ArrayList<>();
-                confirmLabels.add("Скрыть по имени");
-                confirmActions.add(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (dontShow.isChecked()) {
-                            setNameBlockWarningOff();
-                        }
-                        blockByName.run();
-                    }
-                });
-                showRoundedMenu(dialogCtx, nameBlockWarning(sellerNameFinal), dontShow,
-                        confirmLabels, confirmActions);
-            }
-        };
 
         if (hasRealKey) {
             labels.add("Скрыть все объявления продавца");
@@ -1245,8 +1209,9 @@ public final class Blacklist {
                             } else if (!uiAlive) {
                                 // User navigated away while resolving; do not pop a stale
                                 // confirmation dialog or silently fall back to name blocking.
-                            } else if (blockByNameFlow != null) {
-                                blockByNameFlow.run();
+                            } else if (fallbackNameKey != null) {
+                                runBlockByNameFlow(liveCtx, liveRoot, fallbackNameKey,
+                                        sellerNameFinal, item);
                             } else {
                                 try {
                                     android.widget.Toast.makeText(
@@ -1260,14 +1225,64 @@ public final class Blacklist {
                     });
                 }
             });
-        } else if (blockByNameFlow != null) {
+        } else if (fallbackNameKey != null) {
             labels.add("Скрыть продавца по имени");
-            actions.add(blockByNameFlow);
+            actions.add(new Runnable() {
+                @Override
+                public void run() {
+                    runBlockByNameFlow(dialogCtx, root, fallbackNameKey, sellerNameFinal, item);
+                }
+            });
         }
         if (actions.isEmpty()) {
             return;
         }
         showRoundedMenu(ctx, "Чёрный список", labels, actions);
+    }
+
+    private static void runBlockByNameFlow(
+            final android.content.Context dialogCtx,
+            final android.view.View root,
+            final String fallbackNameKey,
+            final String sellerNameFinal,
+            final Object item) {
+        final Runnable blockByName = new Runnable() {
+            @Override
+            public void run() {
+                addSeller(fallbackNameKey);
+                putSellerLabel(fallbackNameKey, sellerNameFinal);
+                putSellerLink(fallbackNameKey, itemLinkOf(item));
+                collapseMatching(false, fallbackNameKey);
+                String who = isBlank(sellerNameFinal) ? "Продавец" : sellerNameFinal;
+                undoBar(root, who + " скрыт по имени", "common_ic_block_user_24",
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                removeSeller(fallbackNameKey);
+                                restoreMatching(false, fallbackNameKey);
+                            }
+                        });
+            }
+        };
+        if (isNameBlockWarningOff()) {
+            blockByName.run();
+            return;
+        }
+        final android.widget.CheckBox dontShow = dontShowAgainBox(dialogCtx);
+        java.util.List<String> confirmLabels = new ArrayList<>();
+        java.util.List<Runnable> confirmActions = new ArrayList<>();
+        confirmLabels.add("Скрыть по имени");
+        confirmActions.add(new Runnable() {
+            @Override
+            public void run() {
+                if (dontShow.isChecked()) {
+                    setNameBlockWarningOff();
+                }
+                blockByName.run();
+            }
+        });
+        showRoundedMenu(dialogCtx, nameBlockWarning(sellerNameFinal), dontShow,
+                confirmLabels, confirmActions);
     }
 
     public static boolean isNameBlockWarningOff() {
@@ -2776,9 +2791,18 @@ public final class Blacklist {
         if (ctx == null) {
             return false;
         }
-        if (ctx instanceof android.app.Activity) {
-            android.app.Activity act = (android.app.Activity) ctx;
-            return !act.isFinishing() && !act.isDestroyed();
+        android.content.Context cur = ctx;
+        int depth = 0;
+        while (cur instanceof android.content.ContextWrapper && depth++ < 12) {
+            if (cur instanceof android.app.Activity) {
+                android.app.Activity act = (android.app.Activity) cur;
+                return !act.isFinishing() && !act.isDestroyed();
+            }
+            android.content.Context base = ((android.content.ContextWrapper) cur).getBaseContext();
+            if (base == null || base == cur) {
+                break;
+            }
+            cur = base;
         }
         return true;
     }
@@ -3494,6 +3518,8 @@ public final class Blacklist {
         }
         if (!hasRealSellerBlocks()) {
             SellerIdFetcher.clearQueue();
+        } else if (added > 0) {
+            ViewportSellerWatcher.triggerActiveScan();
         }
         return added;
     }

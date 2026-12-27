@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Watches feed {@code RecyclerView}s and, after scrolling settles, extracts ONLY
@@ -39,14 +40,14 @@ final class ViewportSellerWatcher
             Collections.synchronizedMap(new WeakHashMap<Object, WeakReference<ViewportSellerWatcher>>());
     private static final Map<ViewportSellerWatcher, Boolean> liveWatchers =
             Collections.synchronizedMap(new WeakHashMap<ViewportSellerWatcher, Boolean>());
-    private static volatile WeakReference<ViewportSellerWatcher> lastActiveWatcher;
     private static volatile Handler mainHandler;
-    private static volatile boolean pendingRescanOnFocus;
+    private static final AtomicInteger rescanGeneration = new AtomicInteger(0);
 
     private final WeakReference<ViewGroup> recyclerRef;
     private WeakReference<Object> konveyorPresenterRef;
     private WeakReference<Object> beduinAdapterRef;
     private boolean listenersRegistered;
+    private int handledRescanGeneration;
 
     private ViewportSellerWatcher(
             ViewGroup recyclerView,
@@ -105,36 +106,29 @@ final class ViewportSellerWatcher
         if (!Blacklist.isSellerIdFetchEnabled() || !Blacklist.hasRealSellerBlocks()) {
             return;
         }
-        boolean scannedVisible = false;
-        WeakReference<ViewportSellerWatcher> ref = lastActiveWatcher;
-        ViewportSellerWatcher watcher = ref == null ? null : ref.get();
-        if (watcher != null && watcher.isVisibleNow()) {
-            watcher.scheduleScan();
-            scannedVisible = true;
+        int gen = rescanGeneration.incrementAndGet();
+        List<ViewportSellerWatcher> snapshot;
+        synchronized (liveWatchers) {
+            snapshot = new ArrayList<>(liveWatchers.keySet());
         }
-        if (!scannedVisible) {
-            // The feed Activity may be stopped behind MorpheSettingsActivity;
-            // rescan automatically once the feed window regains focus.
-            pendingRescanOnFocus = true;
+        for (ViewportSellerWatcher watcher : snapshot) {
+            if (watcher != null && watcher.isVisibleNow()) {
+                watcher.handledRescanGeneration = gen;
+                watcher.scheduleScan();
+            }
         }
     }
 
     static void onSettingChanged(boolean enabled) {
         if (!enabled) {
-            pendingRescanOnFocus = false;
             SellerIdFetcher.clearQueue();
         } else {
             SellerIdFetcher.ensureDiskCacheLoadedAsync();
-            pendingRescanOnFocus = true;
             triggerActiveScan();
         }
     }
 
     static void onLookaheadChanged() {
-        if (!Blacklist.isSellerIdFetchEnabled() || !Blacklist.hasRealSellerBlocks()) {
-            return;
-        }
-        pendingRescanOnFocus = true;
         triggerActiveScan();
     }
 
@@ -170,6 +164,7 @@ final class ViewportSellerWatcher
             watcher.updateSource(konveyorPresenter, beduinAdapter);
         } else {
             watcher = new ViewportSellerWatcher(recyclerView, konveyorPresenter, beduinAdapter);
+            watcher.handledRescanGeneration = rescanGeneration.get();
             recyclerView.setTag(VIEWPORT_WATCHER_TAG, watcher);
             recyclerView.addOnAttachStateChangeListener(watcher);
             if (recyclerView.isAttachedToWindow()) {
@@ -180,8 +175,8 @@ final class ViewportSellerWatcher
         if (beduinAdapter != null) {
             beduinWatchers.put(beduinAdapter, new WeakReference<>(watcher));
         }
-        lastActiveWatcher = new WeakReference<>(watcher);
         if (Blacklist.isSellerIdFetchEnabled() && Blacklist.hasRealSellerBlocks()) {
+            watcher.handledRescanGeneration = rescanGeneration.get();
             watcher.scheduleScan();
         }
     }
@@ -239,9 +234,7 @@ final class ViewportSellerWatcher
             registerTreeListeners((ViewGroup) v);
         }
         if (Blacklist.isSellerIdFetchEnabled() && Blacklist.hasRealSellerBlocks()) {
-            if (pendingRescanOnFocus) {
-                pendingRescanOnFocus = false;
-            }
+            handledRescanGeneration = rescanGeneration.get();
             scheduleScan();
         }
     }
@@ -259,15 +252,18 @@ final class ViewportSellerWatcher
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
-        if (!hasFocus || !pendingRescanOnFocus) {
+        if (!hasFocus) {
+            return;
+        }
+        int gen = rescanGeneration.get();
+        if (handledRescanGeneration == gen) {
             return;
         }
         if (!Blacklist.isSellerIdFetchEnabled() || !Blacklist.hasRealSellerBlocks()) {
-            pendingRescanOnFocus = false;
             return;
         }
         if (isVisibleNow()) {
-            pendingRescanOnFocus = false;
+            handledRescanGeneration = gen;
             scheduleScan();
         }
     }
@@ -280,7 +276,7 @@ final class ViewportSellerWatcher
         if (!isVisibleNow()) {
             return;
         }
-        pendingRescanOnFocus = false;
+        handledRescanGeneration = rescanGeneration.get();
         scheduleScan();
     }
 
@@ -359,7 +355,9 @@ final class ViewportSellerWatcher
                     }
                     String offerId = Blacklist.offerIdOf(item);
                     String directKey = Blacklist.directSellerUserKeyOnly(item);
-                    String sellerName = Blacklist.sellerNameForBlocking(item);
+                    String sellerName = Blacklist.hasSellerNameBlocks()
+                            ? Blacklist.sellerNameForBlocking(item)
+                            : null;
                     if (Blacklist.needsSellerIdFetch(offerId, directKey, sellerName)) {
                         missingIds.add(offerId);
                     }
