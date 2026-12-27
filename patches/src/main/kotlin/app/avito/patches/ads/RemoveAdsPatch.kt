@@ -5,6 +5,7 @@ import app.avito.patches.blacklist.SerpElementsConverterFingerprint
 import app.avito.patches.shared.Constants.COMPATIBILITY_AVITO
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructionsOrNull
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
@@ -311,7 +312,8 @@ val removeAdsPatch = bytecodePatch(
                 classDef.sourceFile == BRANDSPACE_LINK_SOURCE_FILE &&
                 '$' !in classDef.type &&
                 classDef.type.startsWith("L") &&
-                classDef.type.endsWith(";")
+                classDef.type.endsWith(";") &&
+                classDef.methods.any { it.name == "writeToParcel" }
             ) {
                 brandspaceLinkClass = classDef.type.substring(1, classDef.type.length - 1).replace('/', '.')
             }
@@ -434,17 +436,15 @@ val removeAdsPatch = bytecodePatch(
             val adCleanup = mutableClassDefByOrNull(AD_CLEANUP_CLASS)
             val brandspaceMethod = adCleanup?.methods?.firstOrNull {
                 it.name == "brandspaceLinkClassName" && it.parameterTypes.isEmpty()
-            }
-            if (brandspaceMethod != null) {
-                val escaped = brandspaceLinkClass!!.replace("\\", "\\\\").replace("\"", "\\\"")
-                brandspaceMethod.addInstructions(
-                    0,
-                    """
-                        const-string v0, "$escaped"
-                        return-object v0
-                    """,
-                )
-            }
+            } ?: throw PatchException("Remove ads: $AD_CLEANUP_CLASS->brandspaceLinkClassName() not found")
+            val escaped = brandspaceLinkClass!!.replace("\\", "\\\\").replace("\"", "\\\"")
+            brandspaceMethod.addInstructions(
+                0,
+                """
+                    const-string v0, "$escaped"
+                    return-object v0
+                """,
+            )
         }
         val suggestResultGetter = SuggestResponseResultFingerprint.method
         val suggestReturns = suggestResultGetter.instructionsOrNull?.toList().orEmpty()
@@ -460,11 +460,15 @@ val removeAdsPatch = bytecodePatch(
             throw PatchException("Remove ads: SuggestResponse.getResult has no object return")
         }
         suggestReturns.forEach { (index, register) ->
-            suggestResultGetter.addInstructions(
+            suggestResultGetter.replaceInstruction(
                 index,
+                "invoke-static/range {v$register .. v$register}, $AD_CLEANUP_CLASS->withoutSearchSuggestAds(Ljava/util/List;)Ljava/util/List;",
+            )
+            suggestResultGetter.addInstructions(
+                index + 1,
                 """
-                    invoke-static/range {v$register .. v$register}, $AD_CLEANUP_CLASS->withoutSearchSuggestAds(Ljava/util/List;)Ljava/util/List;
                     move-result-object v$register
+                    return-object v$register
                 """,
             )
         }
