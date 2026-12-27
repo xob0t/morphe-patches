@@ -113,3 +113,16 @@ object BeduinLazyAdapterSubmitListFingerprint : Fingerprint(
             (classDef.type.startsWith(BEDUIN_LAZY_PACKAGE) || classDef.sourceFile == BEDUIN_LAZY_ADAPTER_SOURCE_FILE)
     },
 )
+
+/**
+ * Matches `okhttp3.OkHttpClient.newCall(okhttp3.Request)`: used to capture
+ * Avito's primary `app.avito.ru/api/` client so the optional experimental
+ * seller-ID fetcher can reuse the app's own headers, cookies, TLS, and HTTP/2 pool.
+ */
+object OkHttpClientNewCallFingerprint : Fingerprint(
+    definingClass = "Lokhttp3/OkHttpClient;",
+    name = "newCall",
+    returnType = "Lokhttp3/Call;",
+    parameters = listOf("Lokhttp3/Request;"),
+    custom = { method, _ -> method.implementation != null },
+)

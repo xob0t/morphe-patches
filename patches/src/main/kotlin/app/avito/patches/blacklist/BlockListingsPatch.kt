@@ -19,6 +19,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstructio
 import org.w3c.dom.Element
 
 private const val BLACKLIST_CLASS = "Lapp/avito/blacklist/Blacklist;"
+private const val SELLER_ID_FETCHER_CLASS = "Lapp/avito/blacklist/SellerIdFetcher;"
 private const val BLACKLIST_ACTIVITY = "app.avito.blacklist.BlacklistActivity"
 private const val KONVEYOR_ITEM_BINDER = "Lcom/avito/konveyor/a;"
 private const val EXTENDED_PROFILE_BEDUIN_WRAPPER =
@@ -268,7 +269,24 @@ val blockListingsPatch = bytecodePatch(
             throw PatchException("Block listings: seller profile converter not found")
         }
 
-        // Register the blacklist manager as a sub-screen of Настройки Morphe.
+        // Capture Avito's OkHttpClient so the optional experimental seller-ID
+        // fetcher can resolve offer cards through the app's own network stack
+        // when a search or home feed omits seller userKeys. Degrade gracefully
+        // if OkHttp is obfuscated or absent so core Block listings never breaks.
+        val okHttpNewCall = OkHttpClientNewCallFingerprint.methodOrNull
+        if (okHttpNewCall != null) {
+            okHttpNewCall.addInstructions(
+                0,
+                "invoke-static/range {p0 .. p1}, " +
+                    "$SELLER_ID_FETCHER_CLASS->onNewCall(Ljava/lang/Object;Ljava/lang/Object;)V",
+            )
+            println("Block listings: hooked OkHttpClient.newCall for optional seller-ID lookup")
+        } else {
+            println("Block listings: OkHttpClient.newCall not found; skipping optional seller-ID lookup")
+        }
+
+        // Register the blacklist manager and optional seller-ID fetch settings
+        // under Настройки Morphe -> Фильтрация.
         MorpheSettingsRegistry.addScreen(
             key = "avito_blacklist",
             title = "Чёрный список",
@@ -277,5 +295,32 @@ val blockListingsPatch = bytecodePatch(
             section = MorpheSettingsRegistry.Section.FILTERING,
             order = 10,
         )
+        if (okHttpNewCall != null) {
+            MorpheSettingsRegistry.addSwitch(
+                key = "avito_blacklist_fetch_seller_id",
+                title = "Загружать ID продавцов (эксперимент)",
+                summary = "Подгружать карточки объявлений на экране для блокировки по ID продавца, " +
+                    "когда Avito не передаёт ID в ленте. Увеличивает число запросов.",
+                default = false,
+                section = MorpheSettingsRegistry.Section.FILTERING,
+                order = 12,
+            )
+            MorpheSettingsRegistry.addChoice(
+                key = "avito_blacklist_fetch_lookahead_rows",
+                title = "Запас подгрузки ID ниже экрана",
+                summary = "Окно предзагрузки",
+                options = listOf(
+                    0 to "Только на экране (минимум запросов)",
+                    1 to "+1 ряд ниже экрана",
+                    2 to "+2 ряда ниже экрана",
+                    3 to "+3 ряда ниже экрана",
+                    5 to "+5 рядов ниже экрана",
+                ),
+                default = 2,
+                dependsOn = "avito_blacklist_fetch_seller_id",
+                section = MorpheSettingsRegistry.Section.FILTERING,
+                order = 14,
+            )
+        }
     }
 }

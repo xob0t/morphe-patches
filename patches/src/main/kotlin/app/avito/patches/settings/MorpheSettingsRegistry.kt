@@ -2,7 +2,7 @@ package app.avito.patches.settings
 
 /**
  * Build-time registry of Morphe settings entries. Feature patches call
- * [addSwitch] / [addScreen] in their `execute` block (after `dependsOn`ing the
+ * [addSwitch] / [addChoice] / [addScreen] in their `execute` block (after `dependsOn`ing the
  * [morpheSettingsPatch]); the settings patch serialises everything collected here
  * into the extension at `finalize` time (see [toJson]).
  *
@@ -58,6 +58,18 @@ object MorpheSettingsRegistry {
         override val order: Int = 0,
     ) : Entry
 
+    /** An integer choice setting persisted via `MorpheSettings.getInt` / `setInt`. */
+    data class Choice(
+        override val key: String,
+        override val title: String,
+        val options: List<Pair<Int, String>>,
+        val default: Int,
+        val summary: String? = null,
+        val dependsOn: String? = null,
+        override val section: Section = Section.OTHER,
+        override val order: Int = 0,
+    ) : Entry
+
     private val entries = linkedMapOf<String, Entry>()
 
     /** Cleared by the settings patch before feature patches register, so a reused
@@ -87,6 +99,19 @@ object MorpheSettingsRegistry {
         entries[key] = Screen(key, title, activity, summary, section, order)
     }
 
+    fun addChoice(
+        key: String,
+        title: String,
+        options: List<Pair<Int, String>>,
+        default: Int,
+        summary: String? = null,
+        dependsOn: String? = null,
+        section: Section = Section.OTHER,
+        order: Int = 0,
+    ) {
+        entries[key] = Choice(key, title, options, default, summary, dependsOn, section, order)
+    }
+
     /** Serialises the registered entries to the JSON `MorpheSettings.config()` returns. */
     fun toJson(): String = entries.values
         .sortedWith(compareBy<Entry>({ it.section.order }, { it.order }, { it.title }))
@@ -108,6 +133,23 @@ object MorpheSettingsRegistry {
                     append(",\"activity\":").append(jsonString(entry.activity))
                     if (entry.summary != null) append(",\"summary\":").append(jsonString(entry.summary))
                     append(",\"section\":").append(jsonString(entry.section.title))
+                    append("}")
+                }
+
+                is Choice -> buildString {
+                    append("{\"type\":\"choice\",\"key\":").append(jsonString(entry.key))
+                    append(",\"title\":").append(jsonString(entry.title))
+                    if (entry.summary != null) append(",\"summary\":").append(jsonString(entry.summary))
+                    append(",\"default\":").append(entry.default)
+                    if (entry.dependsOn != null) append(",\"dependsOn\":").append(jsonString(entry.dependsOn))
+                    append(",\"options\":[")
+                    entry.options.forEachIndexed { index, (value, label) ->
+                        if (index > 0) append(',')
+                        append("{\"value\":").append(value)
+                        append(",\"label\":").append(jsonString(label))
+                        append('}')
+                    }
+                    append("],\"section\":").append(jsonString(entry.section.title))
                     append("}")
                 }
             }
