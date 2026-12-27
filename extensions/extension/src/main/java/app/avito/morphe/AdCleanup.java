@@ -53,6 +53,346 @@ public final class AdCleanup {
                     "^DirectBeduinBannerItem\\("
                             + "|^BeduinItem\\(stringId=[^,]*, viewType=personal_banner_item");
 
+    private static final String SUGGEST_BANNER_CLASS =
+            "com.avito.android.remote.model.search.suggest.BannerSuggestItem";
+    private static final String SUGGEST_BUBBLES_CLASS =
+            "com.avito.android.remote.model.search.suggest.BubblesSuggestItem";
+    private static final String SUGGEST_GAP_CLASS =
+            "com.avito.android.remote.model.search.suggest.GapSuggestItem";
+    private static final String SUGGEST_TITLE_CLASS =
+            "com.avito.android.remote.model.search.suggest.TitleSuggestItem";
+    private static final String SUGGEST_ANALYTICS_CLASS =
+            "com.avito.android.remote.model.search.suggest.SuggestAnalyticsEvent";
+    private static final String SUGGEST_DEEPLINK_CLASS =
+            "com.avito.android.remote.model.search.suggest.SuggestDeeplink";
+    private static final Object DROPPED_TITLE_SENTINEL = new Object();
+
+    /** Clickstream parameter keys that identify an ad/promo search suggestion. */
+    private static final java.util.regex.Pattern SUGGEST_AD_PARAM_KEY =
+            java.util.regex.Pattern.compile(
+                    "^(?:suggest_)?(?:ad|adv|promo|banner|campaign|brandspace)_id$");
+
+    /** {@code sgt_item_type} / {@code suggest_l1_source} values marking promo/ad rows. */
+    private static final java.util.regex.Pattern SUGGEST_AD_TYPE_OR_SOURCE =
+            java.util.regex.Pattern.compile(
+                    "promo|banner|brandspace|sponsor|custom_deeplink|(?:^|[-_])adv?(?:$|[-_])");
+
+    private static final java.util.concurrent.ConcurrentMap<Class<?>, java.lang.reflect.Method>
+            SUGGEST_ACTIONS_METHODS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<Class<?>> NO_SUGGEST_ACTIONS_METHOD =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static volatile java.lang.reflect.Method suggestAnalyticsParamsMethod;
+    private static volatile java.lang.reflect.Method suggestDeeplinkGetterMethod;
+    private static volatile java.lang.reflect.Method bubblesItemsGetterMethod;
+    private static volatile java.lang.reflect.Constructor<?> bubblesCtor;
+
+    /**
+     * Returns the obfuscated {@code BrandspaceLink} class name (dot-separated),
+     * baked at patch time by {@code RemoveAdsPatch} when present in the target APK.
+     */
+    public static String brandspaceLinkClassName() {
+        return "";
+    }
+
+    /**
+     * Filters ad and promotional suggestions out of {@code SuggestResponse.getResult()}
+     * before the MVI reducer converts them into {@code SearchSuggestFragment} rows.
+     *
+     * <p>Resilient across icon/text camouflage (e.g. promo rows disguised with a
+     * search-history or reformulation icon) because detection keys on structural
+     * server metadata rather than localized copy or icon appearance:
+     * <ol>
+     *   <li>Dedicated banner/promo {@code SuggestItem} subclasses ({@code BannerSuggestItem}).</li>
+     *   <li>Clickstream attribution parameters ({@code suggest_ad_id}, {@code promo_id},
+     *       {@code sgt_item_type=static_promo|custom_deeplink|...}).</li>
+     *   <li>Promotional deeplink targets ({@code BrandspaceLink}).</li>
+     * </ol>
+     * Also filters ad bubbles inside {@code BubblesSuggestItem} and collapses
+     * leading/duplicate {@code GapSuggestItem}s left behind after removal. Fail-open.
+     */
+    public static java.util.List<?> withoutSearchSuggestAds(java.util.List<?> items) {
+        if (items == null || items.isEmpty()) {
+            return items;
+        }
+        try {
+            java.util.ArrayList<Object> kept = null;
+            boolean droppedTopLevel = false;
+            int lastTitleKeptIndex = -1;
+            boolean titleHasKeptContent = false;
+            boolean titleHadDroppedContent = false;
+            for (int i = 0; i < items.size(); i++) {
+                Object item = items.get(i);
+                if (item == null) {
+                    if (kept != null) {
+                        kept.add(null);
+                    }
+                    continue;
+                }
+                if (isSuggestTitle(item)) {
+                    if (kept != null
+                            && lastTitleKeptIndex >= 0
+                            && titleHadDroppedContent
+                            && !titleHasKeptContent) {
+                        kept.set(lastTitleKeptIndex, DROPPED_TITLE_SENTINEL);
+                    }
+                    lastTitleKeptIndex = kept != null ? kept.size() : i;
+                    titleHasKeptContent = false;
+                    titleHadDroppedContent = false;
+                    if (kept != null) {
+                        kept.add(item);
+                    }
+                    continue;
+                }
+                Object replacement = filterSuggestItem(item);
+                if (replacement != item) {
+                    if (kept == null) {
+                        kept = new java.util.ArrayList<>(items.subList(0, i));
+                    }
+                    if (replacement != null) {
+                        kept.add(replacement);
+                        if (!isSuggestGap(replacement)) {
+                            titleHasKeptContent = true;
+                        }
+                    } else {
+                        droppedTopLevel = true;
+                        titleHadDroppedContent = true;
+                    }
+                } else {
+                    if (kept != null) {
+                        kept.add(item);
+                    }
+                    if (!isSuggestGap(item)) {
+                        titleHasKeptContent = true;
+                    }
+                }
+            }
+            if (kept == null) {
+                return items;
+            }
+            if (lastTitleKeptIndex >= 0 && titleHadDroppedContent && !titleHasKeptContent) {
+                kept.set(lastTitleKeptIndex, DROPPED_TITLE_SENTINEL);
+            }
+            if (!droppedTopLevel) {
+                return kept;
+            }
+            boolean hadLeadingGap = isSuggestGap(items.get(0));
+            boolean hadTrailingGap = isSuggestGap(items.get(items.size() - 1));
+            return collapseRedundantSuggestGaps(kept, hadLeadingGap, hadTrailingGap);
+        } catch (Throwable ignored) {
+            return items;
+        }
+    }
+
+    /** Returns {@code item} unchanged, a filtered replacement, or {@code null} to drop. */
+    private static Object filterSuggestItem(Object item) {
+        Class<?> cls = item.getClass();
+        String clsName = cls.getName();
+        if (SUGGEST_BANNER_CLASS.equals(clsName)) {
+            return null;
+        }
+        String simpleName = cls.getSimpleName();
+        if (simpleName.contains("Banner")
+                || simpleName.contains("Promo")
+                || (simpleName.contains("Adv") && !simpleName.contains("Advert"))) {
+            return null;
+        }
+        if (SUGGEST_BUBBLES_CLASS.equals(clsName)) {
+            return filterSuggestBubbles(item);
+        }
+        java.util.List<?> actions = suggestActionsOf(item);
+        if (actions != null && isAdSuggestActions(actions)) {
+            return null;
+        }
+        return item;
+    }
+
+    private static Object filterSuggestBubbles(Object bubblesItem) {
+        try {
+            java.lang.reflect.Method getItems = bubblesItemsGetterMethod;
+            if (getItems == null) {
+                getItems = bubblesItem.getClass().getMethod("getItems");
+                bubblesItemsGetterMethod = getItems;
+            }
+            Object raw = getItems.invoke(bubblesItem);
+            if (!(raw instanceof java.util.List)) {
+                return bubblesItem;
+            }
+            java.util.List<?> bubbles = (java.util.List<?>) raw;
+            if (bubbles.isEmpty()) {
+                return bubblesItem;
+            }
+            java.util.ArrayList<Object> kept = null;
+            for (int i = 0; i < bubbles.size(); i++) {
+                Object bubble = bubbles.get(i);
+                java.util.List<?> actions = bubble == null ? null : suggestActionsOf(bubble);
+                boolean ad = actions != null && isAdSuggestActions(actions);
+                if (ad) {
+                    if (kept == null) {
+                        kept = new java.util.ArrayList<>(bubbles.subList(0, i));
+                    }
+                } else if (kept != null) {
+                    kept.add(bubble);
+                }
+            }
+            if (kept == null) {
+                return bubblesItem;
+            }
+            if (kept.isEmpty()) {
+                return null;
+            }
+            java.lang.reflect.Constructor<?> ctor = bubblesCtor;
+            if (ctor == null) {
+                ctor = bubblesItem.getClass().getConstructor(java.util.List.class);
+                bubblesCtor = ctor;
+            }
+            return ctor.newInstance(kept);
+        } catch (Throwable ignored) {
+            return bubblesItem;
+        }
+    }
+
+    private static java.util.List<?> suggestActionsOf(Object item) {
+        Class<?> cls = item.getClass();
+        if (NO_SUGGEST_ACTIONS_METHOD.contains(cls)) {
+            return null;
+        }
+        java.lang.reflect.Method method = SUGGEST_ACTIONS_METHODS.get(cls);
+        if (method == null) {
+            try {
+                method = cls.getMethod("getActions");
+                SUGGEST_ACTIONS_METHODS.put(cls, method);
+            } catch (NoSuchMethodException e) {
+                NO_SUGGEST_ACTIONS_METHOD.add(cls);
+                return null;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        try {
+            Object raw = method.invoke(item);
+            return raw instanceof java.util.List ? (java.util.List<?>) raw : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isAdSuggestActions(java.util.List<?> actions) {
+        String brandspaceClass = brandspaceLinkClassName();
+        for (int i = 0; i < actions.size(); i++) {
+            Object action = actions.get(i);
+            if (action == null) {
+                continue;
+            }
+            String actionCls = action.getClass().getName();
+            if (SUGGEST_ANALYTICS_CLASS.equals(actionCls)) {
+                if (isAdSuggestAnalytics(action)) {
+                    return true;
+                }
+            } else if (SUGGEST_DEEPLINK_CLASS.equals(actionCls)) {
+                if (isAdSuggestDeeplink(action, brandspaceClass)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAdSuggestAnalytics(Object analyticsAction) {
+        try {
+            java.lang.reflect.Method getParams = suggestAnalyticsParamsMethod;
+            if (getParams == null) {
+                getParams = analyticsAction.getClass().getMethod("getParameters");
+                suggestAnalyticsParamsMethod = getParams;
+            }
+            Object raw = getParams.invoke(analyticsAction);
+            if (!(raw instanceof java.util.Map)) {
+                return false;
+            }
+            java.util.Map<?, ?> params = (java.util.Map<?, ?>) raw;
+            for (java.util.Map.Entry<?, ?> entry : params.entrySet()) {
+                Object rawKey = entry.getKey();
+                Object rawVal = entry.getValue();
+                if (rawKey == null || rawVal == null) {
+                    continue;
+                }
+                String key = rawKey.toString().trim().toLowerCase(java.util.Locale.ROOT);
+                String val = rawVal.toString().trim();
+                if (val.isEmpty() || "null".equalsIgnoreCase(val)) {
+                    continue;
+                }
+                if (SUGGEST_AD_PARAM_KEY.matcher(key).matches()) {
+                    if (!"0".equals(val) && !"false".equalsIgnoreCase(val)) {
+                        return true;
+                    }
+                } else if ("sgt_item_type".equals(key) || "suggest_l1_source".equals(key)) {
+                    if (SUGGEST_AD_TYPE_OR_SOURCE.matcher(val.toLowerCase(java.util.Locale.ROOT)).find()) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static boolean isAdSuggestDeeplink(Object deeplinkAction, String brandspaceClass) {
+        try {
+            java.lang.reflect.Method getDeepLink = suggestDeeplinkGetterMethod;
+            if (getDeepLink == null) {
+                getDeepLink = deeplinkAction.getClass().getMethod("getDeepLink");
+                suggestDeeplinkGetterMethod = getDeepLink;
+            }
+            Object link = getDeepLink.invoke(deeplinkAction);
+            if (link == null) {
+                return false;
+            }
+            Class<?> linkCls = link.getClass();
+            if (brandspaceClass != null
+                    && !brandspaceClass.isEmpty()
+                    && brandspaceClass.equals(linkCls.getName())) {
+                return true;
+            }
+            String simple = linkCls.getSimpleName().toLowerCase(java.util.Locale.ROOT);
+            return simple.contains("brandspace")
+                    || simple.contains("promo")
+                    || simple.contains("banner");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isSuggestGap(Object item) {
+        return item != null && SUGGEST_GAP_CLASS.equals(item.getClass().getName());
+    }
+
+    private static boolean isSuggestTitle(Object item) {
+        return item != null && SUGGEST_TITLE_CLASS.equals(item.getClass().getName());
+    }
+
+    private static java.util.List<Object> collapseRedundantSuggestGaps(
+            java.util.ArrayList<Object> items, boolean hadLeadingGap, boolean hadTrailingGap) {
+        java.util.ArrayList<Object> cleaned = new java.util.ArrayList<>(items.size());
+        boolean prevWasGap = !hadLeadingGap; // Drop leading gaps unless the server sent one originally.
+        for (int i = 0; i < items.size(); i++) {
+            Object item = items.get(i);
+            if (item == DROPPED_TITLE_SENTINEL) {
+                continue;
+            }
+            boolean isGap = isSuggestGap(item);
+            if (isGap && prevWasGap) {
+                continue;
+            }
+            cleaned.add(item);
+            prevWasGap = isGap;
+        }
+        if (!hadTrailingGap) {
+            while (!cleaned.isEmpty() && isSuggestGap(cleaned.get(cleaned.size() - 1))) {
+                cleaned.remove(cleaned.size() - 1);
+            }
+        }
+        return cleaned;
+    }
+
     /**
      * Removes both personal-banner renderers before My listings submits its
      * items to the adapter. Ordinary listings and unrelated Beduin items stay

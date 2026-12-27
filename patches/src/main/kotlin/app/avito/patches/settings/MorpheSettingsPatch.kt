@@ -171,7 +171,7 @@ val morpheSettingsPatch = bytecodePatch(
                     """
                         invoke-virtual {p0, p2}, ${classDef.type}->getItem(I)${getItem.returnType}
                         move-result-object v0
-                        invoke-static {p1, v0}, $MORPHE_SETTINGS_CLASS->onBind(Ljava/lang/Object;Ljava/lang/Object;)V
+                        invoke-static {p0, p1, p2, v0}, $MORPHE_SETTINGS_CLASS->onBind(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V
                     """,
                 )
             bindHooks++

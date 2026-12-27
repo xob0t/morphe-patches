@@ -5,6 +5,7 @@ import app.avito.patches.blacklist.SerpElementsConverterFingerprint
 import app.avito.patches.shared.Constants.COMPATIBILITY_AVITO
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructionsOrNull
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
@@ -42,6 +43,8 @@ private val adMetaDataDefaults = mapOf(
 )
 
 private const val ADVERT_DETAILS = "Lcom/avito/android/remote/model/AdvertDetails;"
+private const val AD_CLEANUP_CLASS = "Lapp/avito/morphe/AdCleanup;"
+private const val BRANDSPACE_LINK_SOURCE_FILE = "BrandspaceLink.kt"
 private const val NATIVE_VIDEO = "Lcom/avito/android/remote/model/NativeVideo;"
 private const val VIDEO = "Lcom/avito/android/remote/model/Video;"
 private const val AUTOTEKA_TEASER_RESULT = "Lcom/avito/android/remote/model/autotekateaser/AutotekaTeaserResult;"
@@ -303,7 +306,17 @@ val removeAdsPatch = bytecodePatch(
         )
 
         var galleryTeaserConvertersPatched = 0
+        var brandspaceLinkClass: String? = null
         classDefForEach { classDef ->
+            if (brandspaceLinkClass == null &&
+                classDef.sourceFile == BRANDSPACE_LINK_SOURCE_FILE &&
+                '$' !in classDef.type &&
+                classDef.type.startsWith("L") &&
+                classDef.type.endsWith(";") &&
+                classDef.methods.any { it.name == "writeToParcel" }
+            ) {
+                brandspaceLinkClass = classDef.type.substring(1, classDef.type.length - 1).replace('/', '.')
+            }
             val converterMethod = classDef.methods.singleOrNull { method ->
                 method.isCarouselGalleryConverter()
             } ?: return@classDefForEach
@@ -415,8 +428,53 @@ val removeAdsPatch = bytecodePatch(
             }
         }
 
+        // Search suggestions (/api/20/suggest): strip promotional / ad rows
+        // (BannerSuggestItem, BrandspaceLink targets, and text suggestions tagged
+        // with suggest_ad_id or promo/custom_deeplink metadata) before the MVI
+        // reducer maps them into SearchSuggestFragment's RecyclerView.
+        if (brandspaceLinkClass != null) {
+            val adCleanup = mutableClassDefByOrNull(AD_CLEANUP_CLASS)
+            val brandspaceMethod = adCleanup?.methods?.firstOrNull {
+                it.name == "brandspaceLinkClassName" && it.parameterTypes.isEmpty()
+            } ?: throw PatchException("Remove ads: $AD_CLEANUP_CLASS->brandspaceLinkClassName() not found")
+            val escaped = brandspaceLinkClass!!.replace("\\", "\\\\").replace("\"", "\\\"")
+            brandspaceMethod.addInstructions(
+                0,
+                """
+                    const-string v0, "$escaped"
+                    return-object v0
+                """,
+            )
+        }
+        val suggestResultGetter = SuggestResponseResultFingerprint.method
+        val suggestReturns = suggestResultGetter.instructionsOrNull?.toList().orEmpty()
+            .mapIndexedNotNull { index, instruction ->
+                if (instruction.opcode == Opcode.RETURN_OBJECT) {
+                    index to (instruction as OneRegisterInstruction).registerA
+                } else {
+                    null
+                }
+            }
+            .reversed()
+        if (suggestReturns.isEmpty()) {
+            throw PatchException("Remove ads: SuggestResponse.getResult has no object return")
+        }
+        suggestReturns.forEach { (index, register) ->
+            suggestResultGetter.replaceInstruction(
+                index,
+                "invoke-static/range {v$register .. v$register}, $AD_CLEANUP_CLASS->withoutSearchSuggestAds(Ljava/util/List;)Ljava/util/List;",
+            )
+            suggestResultGetter.addInstructions(
+                index + 1,
+                """
+                    move-result-object v$register
+                    return-object v$register
+                """,
+            )
+        }
+
         println(
-            "Remove ads: patched 7 banner surface(s), $galleryTeaserConvertersPatched gallery Beduin teaser " +
+            "Remove ads: patched 8 banner/suggest surface(s), $galleryTeaserConvertersPatched gallery Beduin teaser " +
                 "converter(s) and the offer-page sales banners (all required).",
         )
     }
