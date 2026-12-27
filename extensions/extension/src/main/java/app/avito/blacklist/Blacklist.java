@@ -816,7 +816,7 @@ public final class Blacklist {
             seller = callObject(element, "getSeller");
         }
         if (seller != null) {
-            String userKey = callString(seller, "getUserKey");
+            String userKey = extractSellerObjectUserKey(seller);
             if (userKey != null && isSellerBlocked(userKey)) {
                 putSellerLabel(userKey, nameOf(seller));
                 return true;
@@ -1602,10 +1602,16 @@ public final class Blacklist {
         synchronized (LOCK) {
             key = seenOfferSellerKeys.get(offerId);
         }
-        if (!isBlank(key)) {
+        if (SellerIdFetcher.isHexUserKey(key)) {
             return key;
         }
-        return isSellerIdFetchEnabled() ? SellerIdFetcher.getCachedUserKey(offerId) : null;
+        if (isSellerIdFetchEnabled()) {
+            String cached = SellerIdFetcher.getCachedUserKey(offerId);
+            if (!isBlank(cached)) {
+                return cached;
+            }
+        }
+        return isBlank(key) ? null : key;
     }
 
     private static String seenSellerNameFor(Object item) {
@@ -1660,16 +1666,22 @@ public final class Blacklist {
             return;
         }
         String label = nameOf(seller);
+        boolean isHex = SellerIdFetcher.isHexUserKey(key);
         synchronized (LOCK) {
-            seenOfferSellerKeys.put(offerId, key);
+            String existing = seenOfferSellerKeys.get(offerId);
+            if (isHex || !SellerIdFetcher.isHexUserKey(existing)) {
+                seenOfferSellerKeys.put(offerId, key);
+            }
             if (!isBlank(label)) {
                 seenOfferSellerNames.put(offerId, label);
-                rememberSellerAliasLocked(label, key);
-                migrateLegacySellerBlocksLocked(label, key);
+                if (isHex) {
+                    rememberSellerAliasLocked(label, key);
+                    migrateLegacySellerBlocksLocked(label, key);
+                }
             }
             trimSeenSellerCache();
         }
-        if (isSellerIdFetchEnabled() && SellerIdFetcher.isHexUserKey(key)) {
+        if (isSellerIdFetchEnabled() && isHex) {
             SellerIdFetcher.remember(offerId, key, label);
         }
     }
@@ -2927,11 +2939,14 @@ public final class Blacklist {
                     ? key.trim().toLowerCase(java.util.Locale.ROOT)
                     : key;
         }
-        String link = callString(seller, "getLink");
-        if (!isBlank(link)) {
-            key = SellerIdFetcher.extractUserKeyFromLink(link);
-            if (SellerIdFetcher.isHexUserKey(key)) {
-                return key;
+        Object linkObj = callObject(seller, "getLink");
+        if (linkObj != null) {
+            String link = String.valueOf(linkObj);
+            if (!isBlank(link)) {
+                key = SellerIdFetcher.extractUserKeyFromLink(link);
+                if (SellerIdFetcher.isHexUserKey(key)) {
+                    return key;
+                }
             }
         }
         return null;

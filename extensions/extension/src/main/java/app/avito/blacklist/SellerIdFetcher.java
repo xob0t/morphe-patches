@@ -82,7 +82,7 @@ public final class SellerIdFetcher {
     private static final Pattern USER_KEY_QUERY_PATTERN =
             Pattern.compile("[?&](?:userKey|sellerHash)=([0-9a-fA-F]{16,64})(?:&|#|$)");
     private static final Pattern USER_PROFILE_PATH_PATTERN =
-            Pattern.compile("/user/([0-9a-fA-F]{16,64})(?:/|\\?|$)");
+            Pattern.compile("/user/([0-9a-fA-F]{16,64})(?:/|\\?|#|$)");
     private static final Pattern API_KEY_QUERY_PATTERN =
             Pattern.compile("[?&]key=([^&#]+)");
 
@@ -99,6 +99,12 @@ public final class SellerIdFetcher {
     };
     private static final String[] ITEM_ID_FIELDS = {
             "itemId", "advertId", "offerId", "iid"
+    };
+    private static final String[] NESTED_ITEM_CONTAINERS = {
+            "item", "advert", "offer", "analytics"
+    };
+    private static final String[] SELLER_NAME_SUBOBJECTS = {
+            "info", "content", "params"
     };
     private static final String[] BEDUIN_SELLER_BLOCKS = {
             "sellerBottomBlock", "sellerInfoBottom", "sellerTop", "sellerTopBlock",
@@ -1093,55 +1099,69 @@ public final class SellerIdFetcher {
 
     private static boolean isSkippedBeduinParamKey(String key) {
         String lower = key.toLowerCase(Locale.ROOT);
-        return lower.contains("recommend")
-                || lower.contains("complementary")
-                || lower.contains("similar")
-                || lower.contains("related")
-                || lower.contains("suggest")
-                || lower.contains("viewer")
-                || lower.contains("buyer")
-                || lower.contains("review")
-                || lower.contains("comment")
-                || lower.contains("feedback")
-                || lower.contains("currentuser")
-                || lower.contains("myprofile")
-                || lower.contains("snippet")
-                || lower.contains("carousel")
-                || lower.contains("otheritem")
-                || lower.contains("moreitem")
-                || lower.contains("crosssell")
-                || lower.contains("upsell")
-                || lower.contains("alternative")
-                || lower.contains("promo")
-                || lower.contains("banner")
-                || lower.startsWith("abuse")
-                || lower.startsWith("seo")
-                || lower.startsWith("gallery")
-                || lower.startsWith("description")
-                || lower.startsWith("parameter")
-                || lower.startsWith("address")
-                || lower.startsWith("geo")
-                || lower.startsWith("credit")
-                || lower.startsWith("delivery")
-                || lower.startsWith("journal")
-                || lower.startsWith("badge")
-                || lower.startsWith("auth")
-                || lower.startsWith("account")
-                || lower.startsWith("session")
-                || lower.startsWith("chat")
-                || lower.startsWith("messenger")
-                || lower.equals("author")
-                || lower.equals("items")
-                || lower.equals("adverts")
-                || lower.equals("offers")
-                || lower.equals("functions")
-                || lower.equals("components");
+        String compact = lower.replace("_", "").replace("-", "");
+        return compact.contains("recommend")
+                || compact.contains("complementary")
+                || compact.contains("similar")
+                || compact.contains("related")
+                || compact.contains("suggest")
+                || compact.contains("viewer")
+                || compact.contains("buyer")
+                || compact.contains("review")
+                || compact.contains("comment")
+                || compact.contains("feedback")
+                || compact.contains("currentuser")
+                || compact.contains("myprofile")
+                || compact.contains("snippet")
+                || compact.contains("carousel")
+                || compact.contains("otheritem")
+                || compact.contains("moreitem")
+                || compact.contains("crosssell")
+                || compact.contains("upsell")
+                || compact.contains("alternative")
+                || compact.contains("promo")
+                || compact.contains("banner")
+                || compact.startsWith("abuse")
+                || compact.startsWith("seo")
+                || compact.startsWith("gallery")
+                || compact.startsWith("description")
+                || compact.startsWith("parameter")
+                || compact.startsWith("address")
+                || compact.startsWith("geo")
+                || compact.startsWith("credit")
+                || compact.startsWith("delivery")
+                || compact.startsWith("journal")
+                || compact.startsWith("badge")
+                || compact.startsWith("auth")
+                || compact.startsWith("account")
+                || compact.startsWith("session")
+                || compact.startsWith("chat")
+                || compact.startsWith("messenger")
+                || compact.equals("author")
+                || compact.equals("items")
+                || compact.equals("adverts")
+                || compact.equals("offers")
+                || compact.equals("functions")
+                || compact.equals("components");
     }
 
     private static boolean isForeignItemObject(JSONObject obj, String expectedOfferId) {
         if (expectedOfferId == null || expectedOfferId.isEmpty() || obj == null) {
             return false;
         }
+        if (hasForeignItemId(obj, expectedOfferId)) {
+            return true;
+        }
+        for (String container : NESTED_ITEM_CONTAINERS) {
+            JSONObject nested = obj.optJSONObject(container);
+            if (nested != null && hasForeignItemId(nested, expectedOfferId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasForeignItemId(JSONObject obj, String expectedOfferId) {
         for (String field : ITEM_ID_FIELDS) {
             Object raw = obj.opt(field);
             if (raw == null || raw == JSONObject.NULL) {
@@ -1199,7 +1219,8 @@ public final class SellerIdFetcher {
                 Iterator<String> keys = obj.keys();
                 while (keys.hasNext()) {
                     String key = keys.next();
-                    if (key == null || isSkippedComponentField(key)) {
+                    if (key == null || isSkippedComponentField(key)
+                            || (!"components".equals(key) && isSkippedBeduinParamKey(key))) {
                         continue;
                     }
                     Object child = obj.opt(key);
@@ -1221,25 +1242,27 @@ public final class SellerIdFetcher {
     }
 
     private static boolean isSkippedComponentType(String lowerType) {
-        return lowerType.contains("complementary")
-                || lowerType.contains("recommend")
-                || lowerType.contains("similar")
-                || lowerType.contains("related")
-                || lowerType.contains("suggest")
-                || lowerType.contains("carousel")
-                || lowerType.contains("snippet")
-                || lowerType.contains("crosssell")
-                || lowerType.contains("review")
-                || lowerType.contains("comment")
-                || lowerType.contains("viewer")
-                || lowerType.contains("buyer")
-                || lowerType.contains("gallery")
-                || lowerType.contains("description")
-                || lowerType.contains("parameter")
-                || lowerType.contains("address")
-                || lowerType.contains("credit")
-                || lowerType.contains("delivery")
-                || lowerType.contains("qna");
+        String compact = lowerType.replace("_", "").replace("-", "");
+        return compact.contains("complementary")
+                || compact.contains("recommend")
+                || compact.contains("similar")
+                || compact.contains("related")
+                || compact.contains("suggest")
+                || compact.contains("carousel")
+                || compact.contains("snippet")
+                || compact.contains("crosssell")
+                || compact.contains("upsell")
+                || compact.contains("review")
+                || compact.contains("comment")
+                || compact.contains("viewer")
+                || compact.contains("buyer")
+                || compact.contains("gallery")
+                || compact.contains("description")
+                || compact.contains("parameter")
+                || compact.contains("address")
+                || compact.contains("credit")
+                || compact.contains("delivery")
+                || compact.contains("qna");
     }
 
     private static boolean isSellerComponentType(String lowerType) {
@@ -1276,7 +1299,7 @@ public final class SellerIdFetcher {
 
     private static String extractUserKeyDeep(
             Object node, int depth, String expectedOfferId, int[] budget) {
-        if (node == null || depth > 3 || budget[0] <= 0) {
+        if (node == null || depth > 5 || budget[0] <= 0) {
             return null;
         }
         budget[0]--;
@@ -1296,8 +1319,14 @@ public final class SellerIdFetcher {
                     continue;
                 }
                 Object child = obj.opt(key);
-                if (child instanceof JSONObject || child instanceof org.json.JSONArray) {
+                if (child instanceof JSONObject) {
                     String nested = extractUserKeyDeep(child, depth + 1, expectedOfferId, budget);
+                    if (nested != null) {
+                        return nested;
+                    }
+                } else if (child instanceof org.json.JSONArray) {
+                    // Don't charge an extra depth level for array wrappers (e.g. onTap/actions[]).
+                    String nested = extractUserKeyDeep(child, depth, expectedOfferId, budget);
                     if (nested != null) {
                         return nested;
                     }
@@ -1323,19 +1352,21 @@ public final class SellerIdFetcher {
         if (obj == null) {
             return null;
         }
-        // Prefer explicit seller name fields across obj and obj.info before generic "title".
+        // Prefer explicit seller name fields across obj and info/content/params before "title".
         for (String field : EXPLICIT_SELLER_NAME_FIELDS) {
             String value = sanitizeName(optTextStrict(obj, field));
             if (value != null) {
                 return value;
             }
         }
-        JSONObject info = obj.optJSONObject("info");
-        if (info != null) {
-            for (String field : EXPLICIT_SELLER_NAME_FIELDS) {
-                String value = sanitizeName(optTextStrict(info, field));
-                if (value != null) {
-                    return value;
+        for (String subKey : SELLER_NAME_SUBOBJECTS) {
+            JSONObject sub = obj.optJSONObject(subKey);
+            if (sub != null) {
+                for (String field : EXPLICIT_SELLER_NAME_FIELDS) {
+                    String value = sanitizeName(optTextStrict(sub, field));
+                    if (value != null) {
+                        return value;
+                    }
                 }
             }
         }
@@ -1344,10 +1375,13 @@ public final class SellerIdFetcher {
             if (title != null) {
                 return title;
             }
-            if (info != null) {
-                String infoTitle = sanitizeName(optTextStrict(info, "title"));
-                if (infoTitle != null) {
-                    return infoTitle;
+            for (String subKey : SELLER_NAME_SUBOBJECTS) {
+                JSONObject sub = obj.optJSONObject(subKey);
+                if (sub != null) {
+                    String subTitle = sanitizeName(optTextStrict(sub, "title"));
+                    if (subTitle != null) {
+                        return subTitle;
+                    }
                 }
             }
         }
