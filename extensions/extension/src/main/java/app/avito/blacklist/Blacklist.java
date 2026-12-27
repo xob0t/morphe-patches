@@ -1103,13 +1103,16 @@ public final class Blacklist {
         }
         final String sellerNameFinal = sellerName;
         final String fallbackNameKey = sellerNameKey(sellerNameFinal);
-        final boolean hasRealKey = !isBlank(resolvedKey) && !isSellerNameKey(resolvedKey);
-        if (!hasRealKey) {
-            // No userKey in the feed model: block by the visible seller name
-            // unless on-demand seller-ID fetching is enabled.
-            resolvedKey = fallbackNameKey;
-        }
-        final String userKey = resolvedKey;
+        final boolean hasDirectHexKey = SellerIdFetcher.isHexUserKey(resolvedKey);
+        final boolean hasSyntheticSellerKey = !hasDirectHexKey
+                && !isBlank(resolvedKey)
+                && !isSellerNameKey(resolvedKey);
+        final boolean shouldResolveHexKey = isSellerIdFetchEnabled()
+                && !hasDirectHexKey
+                && !isBlank(offerId)
+                && isAllDigits(offerId);
+        final String syntheticKey = hasSyntheticSellerKey ? resolvedKey : null;
+        final String userKey = hasDirectHexKey ? resolvedKey : syntheticKey;
 
         java.util.List<String> labels = new ArrayList<>();
         final java.util.List<Runnable> actions = new ArrayList<>();
@@ -1134,7 +1137,7 @@ public final class Blacklist {
         }
         final android.content.Context dialogCtx = ctx;
 
-        if (hasRealKey) {
+        if (hasDirectHexKey || (!shouldResolveHexKey && hasSyntheticSellerKey)) {
             labels.add("Скрыть все объявления продавца");
             actions.add(new Runnable() {
                 @Override
@@ -1155,7 +1158,7 @@ public final class Blacklist {
                             });
                 }
             });
-        } else if (isSellerIdFetchEnabled() && !isBlank(offerId) && isAllDigits(offerId)) {
+        } else if (shouldResolveHexKey) {
             labels.add("Скрыть все объявления продавца");
             actions.add(new Runnable() {
                 @Override
@@ -1209,6 +1212,20 @@ public final class Blacklist {
                             } else if (!uiAlive) {
                                 // User navigated away while resolving; do not pop a stale
                                 // confirmation dialog or silently fall back to name blocking.
+                            } else if (syntheticKey != null) {
+                                addSeller(syntheticKey);
+                                putSellerLabel(syntheticKey, sellerNameFinal);
+                                putSellerLink(syntheticKey, itemLinkOf(item));
+                                collapseMatching(false, syntheticKey);
+                                String who = isBlank(sellerNameFinal) ? "Продавец" : sellerNameFinal;
+                                undoBar(liveRoot, who + " скрыт", "common_ic_block_user_24",
+                                        new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                removeSeller(syntheticKey);
+                                                restoreMatching(false, syntheticKey);
+                                            }
+                                        });
                             } else if (fallbackNameKey != null) {
                                 runBlockByNameFlow(liveCtx, liveRoot, fallbackNameKey,
                                         sellerNameFinal, item);
@@ -2900,18 +2917,28 @@ public final class Blacklist {
         return SellerIdFetcher.getCachedUserKey(offerId) == null;
     }
 
-    /** Reads only the seller key carried directly on a feed item (no cache/fallback). */
+    /** Reads only a real hex seller key carried directly on a feed item (no cache/fallback). */
     static String directSellerUserKeyOnly(Object item) {
         Object seller = sellerObjectOf(item);
         if (seller == null) {
             return null;
         }
         String key = callString(seller, "getUserKey");
-        if (!isBlank(key)) {
-            return key;
+        if (SellerIdFetcher.isHexUserKey(key)) {
+            return key.trim().toLowerCase(java.util.Locale.ROOT);
         }
         key = parseField(String.valueOf(seller), "userKey=");
-        return isBlank(key) ? null : key;
+        if (SellerIdFetcher.isHexUserKey(key)) {
+            return key.trim().toLowerCase(java.util.Locale.ROOT);
+        }
+        String link = callString(seller, "getLink");
+        if (!isBlank(link)) {
+            key = SellerIdFetcher.extractUserKeyFromLink(link);
+            if (SellerIdFetcher.isHexUserKey(key)) {
+                return key;
+            }
+        }
+        return null;
     }
 
     /**
