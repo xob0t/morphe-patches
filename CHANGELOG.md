@@ -1,3 +1,9 @@
+## [1.17.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.17.0-dev.1...v1.17.0-dev.2) (2026-12-28)
+
+### ✨ New Features
+
+* **avito:** hide promo and raffle SerpBeduinV2Widget banners in feeds ([#227](https://github.com/xob0t/morphe-patches/issues/227)) ([02fc2c7](https://github.com/xob0t/morphe-patches/commit/02fc2c7594ff19efd941294c026f9c76f50c5c0e))
+
 ## [1.17.0-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.16.1...v1.17.0-dev.1) (2026-12-28)
 
 ### ✨ New Features
