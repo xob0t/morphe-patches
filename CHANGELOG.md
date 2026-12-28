@@ -1,3 +1,9 @@
+## [1.17.1-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.17.1-dev.1...v1.17.1-dev.2) (2026-12-28)
+
+### 🐛 Bug Fixes
+
+* **wildberries:** match reordered WB Brands bind arguments in 7.9.5001 ([#232](https://github.com/xob0t/morphe-patches/issues/232)) ([fd725c1](https://github.com/xob0t/morphe-patches/commit/fd725c1e5885e053ab8c4676b9e49891978e955a)), closes [#229](https://github.com/xob0t/morphe-patches/issues/229)
+
 ## [1.17.1-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.17.0...v1.17.1-dev.1) (2026-12-28)
 
 ### 🐛 Bug Fixes
