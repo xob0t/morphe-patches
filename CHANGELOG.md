@@ -1,10 +1,14 @@
-## [1.17.0](https://github.com/xob0t/morphe-patches/compare/v1.16.1...v1.17.0) (2026-12-28)
+## [1.17.1-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.17.1-dev.1...v1.17.1-dev.2) (2026-12-28)
 
-### ✨ New Features
+### 🐛 Bug Fixes
 
-* **avito:** add top-bar block buttons on Beduin v2 offer pages ([#225](https://github.com/xob0t/morphe-patches/issues/225)) ([24c7220](https://github.com/xob0t/morphe-patches/commit/24c72203466fec1e89866a058de76103d11e8f5e))
-* **avito:** filter Beduin v2 offer cards, hide Journal and Autoteka/Domoteka report upsells ([#226](https://github.com/xob0t/morphe-patches/issues/226)) ([323e1b5](https://github.com/xob0t/morphe-patches/commit/323e1b5ae6858e9f74307d835273a08943918cc5))
-* **avito:** hide promo and raffle SerpBeduinV2Widget banners in feeds ([#227](https://github.com/xob0t/morphe-patches/issues/227)) ([02fc2c7](https://github.com/xob0t/morphe-patches/commit/02fc2c7594ff19efd941294c026f9c76f50c5c0e))
+* **wildberries:** match reordered WB Brands bind arguments in 7.9.5001 ([#232](https://github.com/xob0t/morphe-patches/issues/232)) ([fd725c1](https://github.com/xob0t/morphe-patches/commit/fd725c1e5885e053ab8c4676b9e49891978e955a)), closes [#229](https://github.com/xob0t/morphe-patches/issues/229)
+
+## [1.17.1-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.17.0...v1.17.1-dev.1) (2026-12-28)
+
+### 🐛 Bug Fixes
+
+* **tbank:** hide inline cashback banners in the 8.9.1 WebView ([#230](https://github.com/xob0t/morphe-patches/issues/230)) ([ac8b08d](https://github.com/xob0t/morphe-patches/commit/ac8b08d82b89cbde77e16fcf78fd9853783c13bc))
 
 ## [1.17.0-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.17.0-dev.1...v1.17.0-dev.2) (2026-12-28)
 
