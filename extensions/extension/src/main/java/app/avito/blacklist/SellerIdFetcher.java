@@ -915,6 +915,11 @@ public final class SellerIdFetcher {
         }
         JSONObject scenario = view.optJSONObject("scenario");
         JSONObject beduin = scenario != null ? scenario.optJSONObject("beduin") : null;
+        return parseSellerFromBeduinRoot(beduin, expectedOfferId);
+    }
+
+    static SellerIdentity parseSellerFromBeduinRoot(
+            JSONObject beduin, String expectedOfferId) {
         JSONObject main = beduin != null ? beduin.optJSONObject("main") : null;
         if (main == null) {
             return null;

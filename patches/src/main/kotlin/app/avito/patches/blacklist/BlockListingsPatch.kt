@@ -20,6 +20,8 @@ import org.w3c.dom.Element
 
 private const val BLACKLIST_CLASS = "Lapp/avito/blacklist/Blacklist;"
 private const val SELLER_ID_FETCHER_CLASS = "Lapp/avito/blacklist/SellerIdFetcher;"
+private const val ADVERT_DETAILS_VIEW = "Lcom/avito/android/remote/model/AdvertDetailsView;"
+private const val ADVERT_DETAILS_SCENARIO = "Lcom/avito/android/remote/model/AdvertDetailsScenario;"
 private const val BLACKLIST_ACTIVITY = "app.avito.blacklist.BlacklistActivity"
 private const val KONVEYOR_ITEM_BINDER = "Lcom/avito/konveyor/a;"
 private const val EXTENDED_PROFILE_BEDUIN_WRAPPER =
@@ -253,6 +255,26 @@ val blockListingsPatch = bytecodePatch(
         } else {
             throw PatchException("Block listings: advert toolbar presenter not found")
         }
+
+        // Beduin v2 offer cards (Мотоциклы, Вакансии, Готовый бизнес, A/B Авто, ...)
+        // bypass AdvertDetailsToolbarPresenter and render their own Beduin toolbar
+        // inside #beduin_container. Hook AdvertDetailsView.getScenario() to capture
+        // the offer/seller metadata and attach the same block-offer / block-seller
+        // buttons to the Beduin toolbar.
+        val beduinViewGetScenario = mutableClassDefByOrNull(ADVERT_DETAILS_VIEW)
+            ?.methods
+            ?.firstOrNull {
+                it.name == "getScenario" &&
+                    it.parameterTypes.isEmpty() &&
+                    it.returnType == ADVERT_DETAILS_SCENARIO &&
+                    it.implementation != null
+            }
+            ?: throw PatchException("Block listings: AdvertDetailsView.getScenario() not found")
+        beduinViewGetScenario.addInstructions(
+            0,
+            "invoke-static/range {p0 .. p0}, $BLACKLIST_CLASS->onBeduinAdvertView(Ljava/lang/Object;)V",
+        )
+        println("Block listings: added Beduin v2 advert toolbar hook on AdvertDetailsView.getScenario()")
 
         // Add a "block seller" action to the seller-profile toolbar. The profile
         // header converter receives the deep-link strings (one is the userKey) and

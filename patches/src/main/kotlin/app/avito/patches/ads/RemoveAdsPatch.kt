@@ -43,8 +43,13 @@ private val adMetaDataDefaults = mapOf(
 )
 
 private const val ADVERT_DETAILS = "Lcom/avito/android/remote/model/AdvertDetails;"
+private const val ADVERT_DETAILS_SCENARIO = "Lcom/avito/android/remote/model/AdvertDetailsScenario;"
+private const val BEDUIN_V2 = "Lcom/avito/android/remote/model/BeduinV2;"
 private const val AD_CLEANUP_CLASS = "Lapp/avito/morphe/AdCleanup;"
+private const val BEDUIN_OFFER_FILTER_CLASS = "Lapp/avito/morphe/BeduinOfferFilter;"
 private const val BRANDSPACE_LINK_SOURCE_FILE = "BrandspaceLink.kt"
+private const val SERP_BEDUIN_V2_WIDGET_SOURCE_FILE = "SerpBeduinV2Widget.kt"
+private const val SERP_ELEMENT = "Lcom/avito/android/remote/model/SerpElement;"
 private const val NATIVE_VIDEO = "Lcom/avito/android/remote/model/NativeVideo;"
 private const val VIDEO = "Lcom/avito/android/remote/model/Video;"
 private const val AUTOTEKA_TEASER_RESULT = "Lcom/avito/android/remote/model/autotekateaser/AutotekaTeaserResult;"
@@ -307,6 +312,7 @@ val removeAdsPatch = bytecodePatch(
 
         var galleryTeaserConvertersPatched = 0
         var brandspaceLinkClass: String? = null
+        var serpBeduinV2WidgetClass: String? = null
         classDefForEach { classDef ->
             if (brandspaceLinkClass == null &&
                 classDef.sourceFile == BRANDSPACE_LINK_SOURCE_FILE &&
@@ -316,6 +322,15 @@ val removeAdsPatch = bytecodePatch(
                 classDef.methods.any { it.name == "writeToParcel" }
             ) {
                 brandspaceLinkClass = classDef.type.substring(1, classDef.type.length - 1).replace('/', '.')
+            }
+            if (serpBeduinV2WidgetClass == null &&
+                classDef.sourceFile == SERP_BEDUIN_V2_WIDGET_SOURCE_FILE &&
+                '$' !in classDef.type &&
+                classDef.type.startsWith("L") &&
+                classDef.type.endsWith(";") &&
+                classDef.interfaces.any { it.toString() == SERP_ELEMENT }
+            ) {
+                serpBeduinV2WidgetClass = classDef.type.substring(1, classDef.type.length - 1).replace('/', '.')
             }
             val converterMethod = classDef.methods.singleOrNull { method ->
                 method.isCarouselGalleryConverter()
@@ -428,6 +443,55 @@ val removeAdsPatch = bytecodePatch(
             }
         }
 
+        // Beduin v2 offer cards: strip commercial/promo ad banners
+        // (AdvUniversalItemBanner, InternalAdvCreditBanner, VacancyGigsBanner, ...)
+        // before Beduin renders them. BeduinOfferFilter is idempotent and O(1)-cached
+        // if UI tweaks also hooks AdvertDetailsScenario.getBeduin().
+        val beduinFilterClass = mutableClassDefByOrNull(BEDUIN_OFFER_FILTER_CLASS)
+            ?: throw PatchException("Remove ads: $BEDUIN_OFFER_FILTER_CLASS not found")
+        val removeAdsFlag = beduinFilterClass.methods.firstOrNull {
+            it.name == "isRemoveAdsPatched" && it.parameterTypes.isEmpty()
+        } ?: throw PatchException("Remove ads: $BEDUIN_OFFER_FILTER_CLASS->isRemoveAdsPatched() not found")
+        removeAdsFlag.addInstructions(
+            0,
+            """
+                const/4 v0, 0x1
+                return v0
+            """,
+        )
+        val scenarioGetBeduin = mutableClassDefByOrNull(ADVERT_DETAILS_SCENARIO)
+            ?.methods
+            ?.firstOrNull {
+                it.name == "getBeduin" &&
+                    it.parameterTypes.isEmpty() &&
+                    it.returnType == BEDUIN_V2 &&
+                    it.implementation != null
+            }
+            ?: throw PatchException("Remove ads: AdvertDetailsScenario.getBeduin() not found")
+        val beduinReturns = scenarioGetBeduin.instructionsOrNull
+            ?.toList().orEmpty()
+            .mapIndexedNotNull { index, instruction ->
+                if (instruction.opcode == Opcode.RETURN_OBJECT) {
+                    index to (instruction as OneRegisterInstruction).registerA
+                } else {
+                    null
+                }
+            }
+            .reversed()
+        if (beduinReturns.isEmpty()) {
+            throw PatchException("Remove ads: AdvertDetailsScenario.getBeduin() has no object return")
+        }
+        beduinReturns.forEach { (returnIndex, register) ->
+            scenarioGetBeduin.addInstructions(
+                returnIndex,
+                """
+                    invoke-static/range { v$register .. v$register }, $BEDUIN_OFFER_FILTER_CLASS->filter(Ljava/lang/Object;)Ljava/lang/Object;
+                    move-result-object v$register
+                    check-cast v$register, $BEDUIN_V2
+                """,
+            )
+        }
+
         // Search suggestions (/api/20/suggest): strip promotional / ad rows
         // (BannerSuggestItem, BrandspaceLink targets, and text suggestions tagged
         // with suggest_ad_id or promo/custom_deeplink metadata) before the MVI
@@ -439,6 +503,20 @@ val removeAdsPatch = bytecodePatch(
             } ?: throw PatchException("Remove ads: $AD_CLEANUP_CLASS->brandspaceLinkClassName() not found")
             val escaped = brandspaceLinkClass!!.replace("\\", "\\\\").replace("\"", "\\\"")
             brandspaceMethod.addInstructions(
+                0,
+                """
+                    const-string v0, "$escaped"
+                    return-object v0
+                """,
+            )
+        }
+        if (serpBeduinV2WidgetClass != null) {
+            val adCleanup = mutableClassDefByOrNull(AD_CLEANUP_CLASS)
+            val widgetMethod = adCleanup?.methods?.firstOrNull {
+                it.name == "serpBeduinV2WidgetClassName" && it.parameterTypes.isEmpty()
+            } ?: throw PatchException("Remove ads: $AD_CLEANUP_CLASS->serpBeduinV2WidgetClassName() not found")
+            val escaped = serpBeduinV2WidgetClass!!.replace("\\", "\\\\").replace("\"", "\\\"")
+            widgetMethod.addInstructions(
                 0,
                 """
                     const-string v0, "$escaped"
@@ -475,7 +553,7 @@ val removeAdsPatch = bytecodePatch(
 
         println(
             "Remove ads: patched 8 banner/suggest surface(s), $galleryTeaserConvertersPatched gallery Beduin teaser " +
-                "converter(s) and the offer-page sales banners (all required).",
+                "converter(s), the offer-page sales banners and Beduin v2 offer-card ads (all required).",
         )
     }
 }
