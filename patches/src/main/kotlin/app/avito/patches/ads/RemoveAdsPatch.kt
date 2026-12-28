@@ -45,6 +45,8 @@ private val adMetaDataDefaults = mapOf(
 private const val ADVERT_DETAILS = "Lcom/avito/android/remote/model/AdvertDetails;"
 private const val AD_CLEANUP_CLASS = "Lapp/avito/morphe/AdCleanup;"
 private const val BRANDSPACE_LINK_SOURCE_FILE = "BrandspaceLink.kt"
+private const val SERP_BEDUIN_V2_WIDGET_SOURCE_FILE = "SerpBeduinV2Widget.kt"
+private const val SERP_ELEMENT = "Lcom/avito/android/remote/model/SerpElement;"
 private const val NATIVE_VIDEO = "Lcom/avito/android/remote/model/NativeVideo;"
 private const val VIDEO = "Lcom/avito/android/remote/model/Video;"
 private const val AUTOTEKA_TEASER_RESULT = "Lcom/avito/android/remote/model/autotekateaser/AutotekaTeaserResult;"
@@ -307,6 +309,7 @@ val removeAdsPatch = bytecodePatch(
 
         var galleryTeaserConvertersPatched = 0
         var brandspaceLinkClass: String? = null
+        var serpBeduinV2WidgetClass: String? = null
         classDefForEach { classDef ->
             if (brandspaceLinkClass == null &&
                 classDef.sourceFile == BRANDSPACE_LINK_SOURCE_FILE &&
@@ -316,6 +319,15 @@ val removeAdsPatch = bytecodePatch(
                 classDef.methods.any { it.name == "writeToParcel" }
             ) {
                 brandspaceLinkClass = classDef.type.substring(1, classDef.type.length - 1).replace('/', '.')
+            }
+            if (serpBeduinV2WidgetClass == null &&
+                classDef.sourceFile == SERP_BEDUIN_V2_WIDGET_SOURCE_FILE &&
+                '$' !in classDef.type &&
+                classDef.type.startsWith("L") &&
+                classDef.type.endsWith(";") &&
+                classDef.interfaces.any { it.toString() == SERP_ELEMENT }
+            ) {
+                serpBeduinV2WidgetClass = classDef.type.substring(1, classDef.type.length - 1).replace('/', '.')
             }
             val converterMethod = classDef.methods.singleOrNull { method ->
                 method.isCarouselGalleryConverter()
@@ -439,6 +451,20 @@ val removeAdsPatch = bytecodePatch(
             } ?: throw PatchException("Remove ads: $AD_CLEANUP_CLASS->brandspaceLinkClassName() not found")
             val escaped = brandspaceLinkClass!!.replace("\\", "\\\\").replace("\"", "\\\"")
             brandspaceMethod.addInstructions(
+                0,
+                """
+                    const-string v0, "$escaped"
+                    return-object v0
+                """,
+            )
+        }
+        if (serpBeduinV2WidgetClass != null) {
+            val adCleanup = mutableClassDefByOrNull(AD_CLEANUP_CLASS)
+            val widgetMethod = adCleanup?.methods?.firstOrNull {
+                it.name == "serpBeduinV2WidgetClassName" && it.parameterTypes.isEmpty()
+            } ?: throw PatchException("Remove ads: $AD_CLEANUP_CLASS->serpBeduinV2WidgetClassName() not found")
+            val escaped = serpBeduinV2WidgetClass!!.replace("\\", "\\\\").replace("\"", "\\\"")
+            widgetMethod.addInstructions(
                 0,
                 """
                     const-string v0, "$escaped"
