@@ -71,12 +71,22 @@ internal fun BytecodePatchContext.hideCashbackBanners() {
 private val cashbackScript = """
     (() => {
         if (window.morpheCashbackObserver) return;
+        const hidden = new Map();
+        const isPromo = button => {
+            const label = button.textContent + ' ' + (button.getAttribute('aria-label') || '');
+            return /розыгрыш|выгода от|скидка.+промокод/i.test(label.replaceAll(String.fromCharCode(160), ' '));
+        };
         const filter = () => {
             const root = document.getElementById('root');
-            if (!root || !root.textContent.replaceAll(String.fromCharCode(160), ' ').includes('Кэшбэк и бонусы')) return;
+            const cashback = root && root.textContent.replaceAll(String.fromCharCode(160), ' ').includes('Кэшбэк и бонусы');
+            for (const [card, saved] of hidden) {
+                if (cashback && root.contains(card) && card.contains(saved.button) && isPromo(saved.button)) continue;
+                card.style.setProperty('display', saved.display, saved.priority);
+                hidden.delete(card);
+            }
+            if (!cashback) return;
             for (const button of root.querySelectorAll('button,[role=button]')) {
-                const label = button.textContent + ' ' + (button.getAttribute('aria-label') || '');
-                if (!/розыгрыш|промокод|выгода от/i.test(label)) continue;
+                if (!isPromo(button)) continue;
                 const box = button.getBoundingClientRect();
                 if (box.width < root.clientWidth * 0.75 || box.height < 60) continue;
                 for (let card = button.parentElement; card && card !== root; card = card.parentElement) {
@@ -89,6 +99,7 @@ private val cashbackScript = """
                             Math.abs(r.right - box.right) <= 32 && Math.abs(r.top - box.top) <= 32;
                     });
                     if (dismiss) {
+                        hidden.set(card, {button, display: card.style.display, priority: card.style.getPropertyPriority('display')});
                         card.style.setProperty('display', 'none', 'important');
                         break;
                     }
@@ -102,7 +113,7 @@ private val cashbackScript = """
             requestAnimationFrame(() => { pending = false; filter(); });
         };
         const observer = new MutationObserver(schedule);
-        observer.observe(document, {subtree: true, childList: true, characterData: true});
+        observer.observe(document, {subtree: true, childList: true, characterData: true, attributeFilter: ['aria-label']});
         window.addEventListener('resize', schedule);
         window.morpheCashbackObserver = observer;
         filter();
