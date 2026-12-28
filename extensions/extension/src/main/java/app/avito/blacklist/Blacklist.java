@@ -3240,13 +3240,48 @@ public final class Blacklist {
     // class's static init on that stack silently stalls the page at its skeleton.
     // We therefore only stash references on that stack and bounce to the main
     // thread, where MorpheBlockMenu initializes safely and does the real work.
+    private static final class PendingBeduinView {
+        final Object view;
+        final long seq;
+
+        PendingBeduinView(Object view, long seq) {
+            this.view = view;
+            this.seq = seq;
+        }
+    }
+
     private static volatile Object pendingAdvertPresenter;
     private static volatile Object pendingAdvert;
+    private static final java.util.concurrent.atomic.AtomicLong advertToolbarSeq =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicReference<PendingBeduinView>
+            pendingBeduinAdvert = new java.util.concurrent.atomic.AtomicReference<>();
+    private static volatile java.lang.ref.WeakReference<Object> activeBeduinViewRef;
+    private static final ThreadLocal<Boolean> IN_BEDUIN_VIEW_READ = new ThreadLocal<>();
     private static android.os.Handler advertToolbarHandler;
+    private static java.util.concurrent.ExecutorService beduinToolbarExec;
     private static final Runnable ADVERT_TOOLBAR_INSTALL = new Runnable() {
         @Override
         public void run() {
             app.avito.morphe.MorpheBlockMenu.installAdvert(pendingAdvertPresenter, pendingAdvert);
+        }
+    };
+    private static final Runnable BEDUIN_ADVERT_TOOLBAR_PARSE = new Runnable() {
+        @Override
+        public void run() {
+            final PendingBeduinView pending = pendingBeduinAdvert.getAndSet(null);
+            if (pending == null || pending.view == null || pending.seq != advertToolbarSeq.get()) {
+                return;
+            }
+            try {
+                beduinToolbarExecutor().execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        parseAndInstallBeduinToolbar(pending.view, pending.seq);
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
         }
     };
 
@@ -3257,14 +3292,257 @@ public final class Blacklist {
      */
     public static void onAdvertToolbar(Object presenter, Object style, Object advertDetails) {
         try {
+            advertToolbarSeq.incrementAndGet();
+            pendingBeduinAdvert.set(null);
+            activeBeduinViewRef = null;
             pendingAdvertPresenter = presenter;
             pendingAdvert = advertDetails;
             android.os.Handler h = advertToolbarHandler();
             // Coalesce the pipeline's many emissions into a single install.
+            h.removeCallbacks(BEDUIN_ADVERT_TOOLBAR_PARSE);
             h.removeCallbacks(ADVERT_TOOLBAR_INSTALL);
             h.postDelayed(ADVERT_TOOLBAR_INSTALL, 450);
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * Entry hook for Beduin v2 offer cards ({@code AdvertDetailsView.getScenario()}).
+     * Mirrors {@link #onAdvertToolbar}: does no reflection, JSON parsing, or view
+     * work on the reactive/caller stack — stashes the view object and bounces to
+     * a background thread to extract offer/seller metadata before installing
+     * top-bar block buttons on the main thread.
+     */
+    public static void onBeduinAdvertView(Object advertDetailsView) {
+        try {
+            if (advertDetailsView == null || Boolean.TRUE.equals(IN_BEDUIN_VIEW_READ.get())) {
+                return;
+            }
+            java.lang.ref.WeakReference<Object> activeRef = activeBeduinViewRef;
+            if (activeRef != null && activeRef.get() == advertDetailsView) {
+                return;
+            }
+            long seq = advertToolbarSeq.incrementAndGet();
+            pendingBeduinAdvert.set(new PendingBeduinView(advertDetailsView, seq));
+            android.os.Handler h = advertToolbarHandler();
+            h.removeCallbacks(BEDUIN_ADVERT_TOOLBAR_PARSE);
+            h.postDelayed(BEDUIN_ADVERT_TOOLBAR_PARSE, 250);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean isCurrentBeduinToolbarSeq(long seq) {
+        return seq == advertToolbarSeq.get();
+    }
+
+    private static void parseAndInstallBeduinToolbar(Object advertDetailsView, final long seq) {
+        try {
+            if (advertDetailsView == null || seq != advertToolbarSeq.get()) {
+                return;
+            }
+            Object scenario;
+            IN_BEDUIN_VIEW_READ.set(Boolean.TRUE);
+            try {
+                scenario = callObject(advertDetailsView, "getScenario");
+            } finally {
+                IN_BEDUIN_VIEW_READ.remove();
+            }
+            Object beduin = scenario == null ? null : callObject(scenario, "getBeduin");
+            String json = beduin == null ? null : callString(beduin, "getJson");
+            if (beduin == null || json == null || json.isEmpty() || json.length() > 4 * 1024 * 1024) {
+                return;
+            }
+
+            Object analytics = callObject(advertDetailsView, "getAnalytics");
+            String rawOfferId = analytics == null ? null : callString(analytics, "getItemId");
+            String offerId = (rawOfferId != null && isAllDigits(rawOfferId.trim()))
+                    ? rawOfferId.trim() : null;
+
+            org.json.JSONObject beduinRoot = new org.json.JSONObject(json);
+            if (isBlank(offerId)) {
+                offerId = extractOfferIdFromBeduinRoot(beduinRoot);
+            }
+            String userKey = null;
+            String sellerName = null;
+            SellerIdFetcher.SellerIdentity identity =
+                    SellerIdFetcher.parseSellerFromBeduinRoot(beduinRoot, offerId);
+            if (identity != null) {
+                userKey = identity.userKey;
+                sellerName = identity.sellerName;
+            }
+            String offerTitle = extractOfferTitleFromBeduinRoot(beduinRoot);
+
+            if (!isBlank(offerId) && !isBlank(userKey)) {
+                rememberResolvedSeller(offerId, userKey, sellerName);
+                if (isSellerIdFetchEnabled() && SellerIdFetcher.isHexUserKey(userKey)) {
+                    SellerIdFetcher.remember(offerId, userKey, sellerName);
+                }
+            }
+            if (isBlank(offerId) && isBlank(userKey)) {
+                return;
+            }
+            if (seq != advertToolbarSeq.get()) {
+                return;
+            }
+            activeBeduinViewRef = new java.lang.ref.WeakReference<>(advertDetailsView);
+            final String finalOfferId = offerId;
+            final String finalOfferTitle = offerTitle;
+            final String finalUserKey = userKey;
+            final String finalSellerName = sellerName;
+            advertToolbarHandler().post(new Runnable() {
+                @Override
+                public void run() {
+                    if (seq != advertToolbarSeq.get()) {
+                        return;
+                    }
+                    app.avito.morphe.MorpheBlockMenu.installBeduinAdvert(
+                            seq, finalOfferId, finalOfferTitle, finalUserKey, finalSellerName);
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String extractOfferTitleFromBeduinRoot(org.json.JSONObject beduinRoot) {
+        if (beduinRoot == null) {
+            return null;
+        }
+        try {
+            org.json.JSONObject main = beduinRoot.optJSONObject("main");
+            if (main == null) {
+                return null;
+            }
+            org.json.JSONObject params = main.optJSONObject("params");
+            if (params != null) {
+                String direct = firstBeduinTitleIn(params.optJSONObject("titleBlock"));
+                if (direct != null) {
+                    return direct;
+                }
+                direct = firstBeduinTitleIn(params.optJSONObject("toolbar"));
+                if (direct != null) {
+                    return direct;
+                }
+                direct = sanitizeBeduinTitle(params.optString("title", ""));
+                if (direct != null) {
+                    return direct;
+                }
+            }
+            org.json.JSONObject rootComponent = main.optJSONObject("rootComponent");
+            if (rootComponent != null) {
+                int[] budget = new int[] {300};
+                return findBeduinTitleInTree(rootComponent, 0, budget);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String findBeduinTitleInTree(org.json.JSONObject obj, int depth, int[] budget) {
+        if (obj == null || depth > 12 || budget[0] <= 0) {
+            return null;
+        }
+        budget[0]--;
+        String ct = obj.optString("componentType", "");
+        if ("ItemCardMainTitle".equals(ct) || "VacancyTitle".equals(ct)) {
+            String t = sanitizeBeduinTitle(obj.optString("text", ""));
+            if (t == null) {
+                t = sanitizeBeduinTitle(obj.optString("title", ""));
+            }
+            if (t != null) {
+                return t;
+            }
+        } else if (ct.endsWith("ToolbarWithNavbar") || ct.endsWith("Toolbar")) {
+            String t = sanitizeBeduinTitle(obj.optString("title", ""));
+            if (t != null) {
+                return t;
+            }
+        }
+        Iterator<String> keys = obj.keys();
+        while (keys.hasNext() && budget[0] > 0) {
+            String key = keys.next();
+            if (key == null || obj.isNull(key)) {
+                continue;
+            }
+            Object child = obj.opt(key);
+            if (child instanceof org.json.JSONObject) {
+                String found = findBeduinTitleInTree((org.json.JSONObject) child, depth + 1, budget);
+                if (found != null) {
+                    return found;
+                }
+            } else if (child instanceof org.json.JSONArray) {
+                org.json.JSONArray arr = (org.json.JSONArray) child;
+                int limit = Math.min(arr.length(), 40);
+                for (int i = 0; i < limit && budget[0] > 0; i++) {
+                    org.json.JSONObject nested = arr.optJSONObject(i);
+                    if (nested != null) {
+                        String found = findBeduinTitleInTree(nested, depth + 1, budget);
+                        if (found != null) {
+                            return found;
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String firstBeduinTitleIn(org.json.JSONObject obj) {
+        if (obj == null) {
+            return null;
+        }
+        String t = sanitizeBeduinTitle(obj.optString("title", ""));
+        return t != null ? t : sanitizeBeduinTitle(obj.optString("text", ""));
+    }
+
+    private static String sanitizeBeduinTitle(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.startsWith("{{") || "null".equalsIgnoreCase(trimmed)) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    private static String extractOfferIdFromBeduinRoot(org.json.JSONObject beduinRoot) {
+        try {
+            org.json.JSONObject main = beduinRoot.optJSONObject("main");
+            if (main == null) {
+                return null;
+            }
+            org.json.JSONObject rootComponent = main.optJSONObject("rootComponent");
+            if (rootComponent != null) {
+                String id = rootComponent.optString("itemId", "").trim();
+                if (!id.isEmpty() && isAllDigits(id)) {
+                    return id;
+                }
+            }
+            org.json.JSONObject params = main.optJSONObject("params");
+            if (params != null) {
+                String id = params.optString("itemId", "").trim();
+                if (!id.isEmpty() && isAllDigits(id)) {
+                    return id;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static synchronized java.util.concurrent.ExecutorService beduinToolbarExecutor() {
+        if (beduinToolbarExec == null) {
+            beduinToolbarExec = java.util.concurrent.Executors.newSingleThreadExecutor(
+                    new java.util.concurrent.ThreadFactory() {
+                        @Override
+                        public Thread newThread(Runnable r) {
+                            Thread t = new Thread(r, "morphe-beduin-toolbar");
+                            t.setDaemon(true);
+                            return t;
+                        }
+                    });
+        }
+        return beduinToolbarExec;
     }
 
     private static synchronized android.os.Handler advertToolbarHandler() {
