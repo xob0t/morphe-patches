@@ -1,3 +1,10 @@
+## [1.17.1](https://github.com/xob0t/morphe-patches/compare/v1.17.0...v1.17.1) (2026-12-28)
+
+### 🐛 Bug Fixes
+
+* **tbank:** hide inline cashback banners in the 8.9.1 WebView ([#230](https://github.com/xob0t/morphe-patches/issues/230)) ([ac8b08d](https://github.com/xob0t/morphe-patches/commit/ac8b08d82b89cbde77e16fcf78fd9853783c13bc))
+* **wildberries:** match reordered WB Brands bind arguments in 7.9.5001 ([#232](https://github.com/xob0t/morphe-patches/issues/232)) ([fd725c1](https://github.com/xob0t/morphe-patches/commit/fd725c1e5885e053ab8c4676b9e49891978e955a)), closes [#229](https://github.com/xob0t/morphe-patches/issues/229)
+
 ## [1.17.1-dev.2](https://github.com/xob0t/morphe-patches/compare/v1.17.1-dev.1...v1.17.1-dev.2) (2026-12-28)
 
 ### 🐛 Bug Fixes
