@@ -1092,7 +1092,11 @@ val removeWildberriesAdsPatch = bytecodePatch(
                             (
                                 method.name == "bind" ||
                                     method.params().let { params ->
-                                        params.size == 3 && params[1].endsWith("/WbBrandsState;")
+                                        // 7.9.5001 moved WbBrandsState from the second argument
+                                        // to the third. Match the same three types in either order.
+                                        params.size == 3 && params.any { it.isWbBrandsStateClass() } &&
+                                            "Lkotlinx/coroutines/CoroutineScope;" in params &&
+                                            "Lkotlin/jvm/functions/Function1;" in params
                                     }
                                 )
                         ) {
