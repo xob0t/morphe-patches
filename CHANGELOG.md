@@ -1,3 +1,9 @@
+## [1.17.2](https://github.com/xob0t/morphe-patches/compare/v1.17.1...v1.17.2) (2026-12-28)
+
+### 🐛 Bug Fixes
+
+* **wildberries:** support version 7.9.5001-rustore ([f01d61c](https://github.com/xob0t/morphe-patches/commit/f01d61c89665912b583ecf4098a2a43dfc8b58d5))
+
 ## [1.17.1](https://github.com/xob0t/morphe-patches/compare/v1.17.0...v1.17.1) (2026-12-28)
 
 ### 🐛 Bug Fixes
