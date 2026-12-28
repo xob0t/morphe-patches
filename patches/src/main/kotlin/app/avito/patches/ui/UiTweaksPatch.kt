@@ -31,7 +31,10 @@ import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 private const val NAVIGATION_TAB = "Lcom/avito/android/bottom_navigation/NavigationTab;"
 private const val BOTTOM_NAVIGATION_SPACE = "Lcom/avito/android/bottom_navigation/space/BottomNavigationSpace;"
 private const val MORPHE_SETTINGS_CLASS = "Lapp/avito/morphe/MorpheSettings;"
+private const val BEDUIN_OFFER_FILTER_CLASS = "Lapp/avito/morphe/BeduinOfferFilter;"
 private const val ADVERT_DETAILS = "Lcom/avito/android/remote/model/AdvertDetails;"
+private const val ADVERT_DETAILS_SCENARIO = "Lcom/avito/android/remote/model/AdvertDetailsScenario;"
+private const val BEDUIN_V2 = "Lcom/avito/android/remote/model/BeduinV2;"
 private const val CREDIT_BROKER_PRODUCT = "Lcom/avito/android/remote/model/credit_broker/CreditBrokerProduct;"
 private const val ADVERT_BADGE_BAR = "Lcom/avito/android/remote/model/advert_badge_bar/AdvertBadgeBar;"
 private const val ICE_BREAKERS = "Lcom/avito/android/remote/model/IceBreakers;"
@@ -881,20 +884,24 @@ val uiTweaksPatch = bytecodePatch(
         val advertDetailsClass = mutableClassDefByOrNull(ADVERT_DETAILS)
         fun gateAdvertDetailsGetter(
             getterName: String,
-            returnType: String,
+            returnType: String?,
             gateMethod: String,
-            key: String,
-            title: String,
-            summary: String,
-            order: Int,
-        ) {
+            required: Boolean = true,
+        ): Boolean {
             val getter = advertDetailsClass?.methods?.firstOrNull {
-                it.name == getterName && it.parameterTypes.isEmpty()
+                it.name == getterName &&
+                    it.parameterTypes.isEmpty() &&
+                    it.returnType.startsWith("L") &&
+                    (returnType == null || it.returnType == returnType) &&
+                    it.implementation != null
             }
             if (advertDetailsClass == null || getter == null) {
-                throw PatchException("UI tweaks: AdvertDetails.$getterName not found")
+                if (required) throw PatchException("UI tweaks: AdvertDetails.$getterName not found")
+                println("UI tweaks: AdvertDetails.$getterName not present, skipping.")
+                return false
             }
             val method = getter
+            val resolvedType = returnType ?: method.returnType
             val returnIndices = method.instructionsOrNull
                 ?.toList().orEmpty()
                 .mapIndexedNotNull { index, instruction ->
@@ -912,29 +919,46 @@ val uiTweaksPatch = bytecodePatch(
                     """
                         invoke-static/range { v$register .. v$register }, $MORPHE_SETTINGS_CLASS->$gateMethod(Ljava/lang/Object;)Ljava/lang/Object;
                         move-result-object v$register
-                        check-cast v$register, $returnType
+                        check-cast v$register, $resolvedType
                     """,
                 )
             }
-            MorpheSettingsRegistry.addSwitch(
-                key = key,
-                title = title,
-                summary = summary,
-                default = true,
-                section = MorpheSettingsRegistry.Section.ADVERT,
-                order = order,
-            )
-            println("UI tweaks: gated AdvertDetails.$getterName behind $key (${returnIndices.size} returns).")
+            println("UI tweaks: gated AdvertDetails.$getterName via $gateMethod (${returnIndices.size} returns).")
+            return true
         }
 
-        // Рассрочка (installments): block on the offer page + row in the buy bar.
+        // Рассрочка / кредит / лизинг: block on the offer page + row in the buy bar,
+        // plus Beduin credit info and leasing calculators on legacy cards.
         gateAdvertDetailsGetter(
             getterName = "getCreditInfo",
             returnType = CREDIT_BROKER_PRODUCT,
             gateMethod = "creditInfoOrNull",
+            required = true,
+        )
+        gateAdvertDetailsGetter(
+            getterName = "getCreditInfoBeduin",
+            returnType = null,
+            gateMethod = "creditInfoOrNull",
+            required = false,
+        )
+        gateAdvertDetailsGetter(
+            getterName = "getLeasingCalculator",
+            returnType = null,
+            gateMethod = "creditInfoOrNull",
+            required = false,
+        )
+        gateAdvertDetailsGetter(
+            getterName = "getLeasingCalculatorComponents",
+            returnType = "Ljava/util/List;",
+            gateMethod = "creditInfoOrNull",
+            required = false,
+        )
+        MorpheSettingsRegistry.addSwitch(
             key = "avito_hide_installments",
-            title = "Скрыть рассрочку",
-            summary = "Убрать рассрочку со страниц объявлений",
+            title = "Скрыть рассрочку и кредит",
+            summary = "Убрать рассрочку, кредитные предложения и лизинг со страниц объявлений",
+            default = true,
+            section = MorpheSettingsRegistry.Section.ADVERT,
             order = 20,
         )
 
@@ -1015,16 +1039,159 @@ val uiTweaksPatch = bytecodePatch(
         }
         println("UI tweaks: gated installment anchor chips in $anchorsType (${anchorReturns.size} returns).")
 
-        // "Спросите у продавца" (icebreakers): the suggested-questions block.
+        // "Спросите у продавца" (icebreakers): the suggested-questions block(s).
         gateAdvertDetailsGetter(
             getterName = "getIcebreakers",
             returnType = ICE_BREAKERS,
             gateMethod = "icebreakersOrNull",
+            required = true,
+        )
+        gateAdvertDetailsGetter(
+            getterName = "getWholesaleIcebreaker",
+            returnType = null,
+            gateMethod = "icebreakersOrNull",
+            required = false,
+        )
+        MorpheSettingsRegistry.addSwitch(
             key = "avito_hide_ask_seller",
             title = "Скрыть «Спросите у продавца»",
-            summary = "Убрать блок с вопросами продавцу",
+            summary = "Убрать блоки быстрых вопросов продавцу со страниц объявлений",
+            default = true,
+            section = MorpheSettingsRegistry.Section.ADVERT,
             order = 30,
         )
+
+        // "А это наш Журнал" (Avito Journal / AutoMedia) block on offer pages.
+        gateAdvertDetailsGetter(
+            getterName = "getAutoMedia",
+            returnType = null,
+            gateMethod = "offerJournalOrNull",
+            required = true,
+        )
+        MorpheSettingsRegistry.addSwitch(
+            key = "avito_hide_offer_journal",
+            title = "Скрыть «Журнал»",
+            summary = "Убрать блок «А это наш Журнал» со страниц объявлений",
+            default = true,
+            section = MorpheSettingsRegistry.Section.ADVERT,
+            order = 50,
+        )
+
+        // Paid Autoteka / Domoteka report upsell blocks ("Есть отчёт Автотеки /
+        // Купить полный отчёт от ... ₽", Domoteka report teaser).
+        gateAdvertDetailsGetter(
+            getterName = "getAutotekaTeaser",
+            returnType = null,
+            gateMethod = "reportTeaserOrNull",
+            required = true,
+        )
+        gateAdvertDetailsGetter(
+            getterName = "getAutotekaTeaserSelect",
+            returnType = null,
+            gateMethod = "reportTeaserOrNull",
+            required = false,
+        )
+        gateAdvertDetailsGetter(
+            getterName = "getAutotekaContactPurchaseAction",
+            returnType = null,
+            gateMethod = "reportTeaserOrNull",
+            required = false,
+        )
+        gateAdvertDetailsGetter(
+            getterName = "getDomotekaReportTeaser",
+            returnType = null,
+            gateMethod = "reportTeaserOrNull",
+            required = false,
+        )
+        advertDetailsClass?.methods?.firstOrNull {
+            it.name == "getShouldShowDomotekaTeaser" &&
+                it.parameterTypes.isEmpty() &&
+                it.returnType == BOXED_BOOLEAN &&
+                it.implementation != null
+        }?.let { getter ->
+            val returns = getter.instructionsOrNull
+                ?.toList().orEmpty()
+                .mapIndexedNotNull { index, instruction ->
+                    if (instruction.opcode == Opcode.RETURN_OBJECT) {
+                        index to (instruction as OneRegisterInstruction).registerA
+                    } else {
+                        null
+                    }
+                }
+                .reversed()
+            returns.forEach { (returnIndex, register) ->
+                getter.addInstructions(
+                    returnIndex,
+                    """
+                        invoke-static/range { v$register .. v$register }, $MORPHE_SETTINGS_CLASS->showReportTeaserOrFalse($BOXED_BOOLEAN)$BOXED_BOOLEAN
+                        move-result-object v$register
+                    """,
+                )
+            }
+            if (returns.isNotEmpty()) {
+                println("UI tweaks: gated AdvertDetails.getShouldShowDomotekaTeaser (${returns.size} returns).")
+            }
+        }
+        MorpheSettingsRegistry.addSwitch(
+            key = "avito_hide_report_upsell",
+            title = "Скрыть отчёты Автотеки и Домотеки",
+            summary = "Убрать блоки с предложением купить отчёт Автотеки или Домотеки со страниц объявлений",
+            default = true,
+            section = MorpheSettingsRegistry.Section.ADVERT,
+            order = 60,
+        )
+
+        // --- Filter Beduin v2 offer cards (AdvertDetailsScenario.getBeduin) -----
+        // Newer offer pages (Мотоциклы, Вакансии, Готовый бизнес, A/B Авто, ...)
+        // render via server-driven Beduin v2 JSON instead of legacy AdvertDetails.
+        // Route AdvertDetailsScenario.getBeduin() through BeduinOfferFilter so the
+        // same offer-page toggles (credit/installments, ask-seller, journal,
+        // recommendations, expand-description) apply uniformly on Beduin cards.
+        val beduinFilterClass = mutableClassDefByOrNull(BEDUIN_OFFER_FILTER_CLASS)
+            ?: throw PatchException("UI tweaks: $BEDUIN_OFFER_FILTER_CLASS not found")
+        val uiTweaksFlag = beduinFilterClass.methods.firstOrNull {
+            it.name == "isUiTweaksPatched" && it.parameterTypes.isEmpty()
+        } ?: throw PatchException("UI tweaks: $BEDUIN_OFFER_FILTER_CLASS->isUiTweaksPatched() not found")
+        uiTweaksFlag.addInstructions(
+            0,
+            """
+                const/4 v0, 0x1
+                return v0
+            """,
+        )
+        val scenarioGetBeduin = mutableClassDefByOrNull(ADVERT_DETAILS_SCENARIO)
+            ?.methods
+            ?.firstOrNull {
+                it.name == "getBeduin" &&
+                    it.parameterTypes.isEmpty() &&
+                    it.returnType == BEDUIN_V2 &&
+                    it.implementation != null
+            }
+            ?: throw PatchException("UI tweaks: AdvertDetailsScenario.getBeduin() not found")
+        val beduinReturns = scenarioGetBeduin.instructionsOrNull
+            ?.toList().orEmpty()
+            .mapIndexedNotNull { index, instruction ->
+                if (instruction.opcode == Opcode.RETURN_OBJECT) {
+                    index to (instruction as OneRegisterInstruction).registerA
+                } else {
+                    null
+                }
+            }
+            .reversed()
+        if (beduinReturns.isEmpty()) {
+            throw PatchException("UI tweaks: AdvertDetailsScenario.getBeduin() has no object return")
+        }
+        beduinReturns.forEach { (returnIndex, register) ->
+            scenarioGetBeduin.addInstructions(
+                returnIndex,
+                """
+                    invoke-static/range { v$register .. v$register }, $BEDUIN_OFFER_FILTER_CLASS->filter(Ljava/lang/Object;)Ljava/lang/Object;
+                    move-result-object v$register
+                    check-cast v$register, $BEDUIN_V2
+                """,
+            )
+        }
+        println("UI tweaks: gated Beduin v2 offer cards in AdvertDetailsScenario.getBeduin() (${beduinReturns.size} returns).")
 
         // --- Expand offer descriptions by default -------------------------------
         // Every "Читать далее" description block hands its collapse threshold to
