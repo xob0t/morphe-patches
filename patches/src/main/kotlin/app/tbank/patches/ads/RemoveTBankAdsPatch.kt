@@ -316,5 +316,7 @@ val removeTBankAdsPatch = bytecodePatch(
         }
 
         println("Remove TBank ads: disabled $disabledFeatureToggles promotional sphere feature toggles.")
+
+        if (packageMetadata.versionCode.toInt() >= 13626) hideCashbackBanners()
     }
 }
