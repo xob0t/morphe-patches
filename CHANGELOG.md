@@ -1,3 +1,10 @@
+## [1.17.0-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.16.1...v1.17.0-dev.1) (2026-12-28)
+
+### ✨ New Features
+
+* **avito:** add top-bar block buttons on Beduin v2 offer pages ([#225](https://github.com/xob0t/morphe-patches/issues/225)) ([24c7220](https://github.com/xob0t/morphe-patches/commit/24c72203466fec1e89866a058de76103d11e8f5e))
+* **avito:** filter Beduin v2 offer cards, hide Journal and Autoteka/Domoteka report upsells ([#226](https://github.com/xob0t/morphe-patches/issues/226)) ([323e1b5](https://github.com/xob0t/morphe-patches/commit/323e1b5ae6858e9f74307d835273a08943918cc5))
+
 ## [1.16.1-dev.1](https://github.com/xob0t/morphe-patches/compare/v1.16.0...v1.16.1-dev.1) (2026-12-27)
 
 ### 🐛 Bug Fixes
