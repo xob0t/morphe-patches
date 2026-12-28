@@ -95,6 +95,14 @@ public final class AdCleanup {
     }
 
     /**
+     * Returns the obfuscated {@code SerpBeduinV2Widget} class name (dot-separated),
+     * baked at patch time by {@code RemoveAdsPatch} when present in the target APK.
+     */
+    public static String serpBeduinV2WidgetClassName() {
+        return "";
+    }
+
+    /**
      * Filters ad and promotional suggestions out of {@code SuggestResponse.getResult()}
      * before the MVI reducer converts them into {@code SearchSuggestFragment} rows.
      *
@@ -444,6 +452,31 @@ public final class AdCleanup {
     ));
 
     /**
+     * Promotional/raffle markers for {@code SerpBeduinV2Widget} items in legacy SERP
+     * and vertical main feeds (e.g. Jobs vertical "Шанс на 1 000 000 ₽"). Scoped
+     * carefully so functional Beduin widgets like "Кабинет соискателя" stay intact.
+     */
+    private static final java.util.regex.Pattern SERP_BEDUIN_PROMO_ID =
+            java.util.regex.Pattern.compile(
+                    "(?:banner|promo|raffle|giveaway|prize|lottery|campaign|brandspace"
+                            + "|cashback|special[_-]?offer|marketing|gigs?[_-]?promo"
+                            + "|(?:^|[-_])adv?(?:$|[-_]))",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static final java.util.regex.Pattern SERP_BEDUIN_PROMO_META =
+            java.util.regex.Pattern.compile(
+                    "\"(?:banner|promo|campaign|raffle|giveaway|adv)_?(?:id|code|name|type)\"\\s*:\\s*(?!null|\"\"|0\\b|false\\b)"
+                            + "|\"(?:componentType|scenarioId|tag)\"\\s*:\\s*\"[^\"]*(?:(?-i:Adv(?!ert)[A-Z])|PromoBanner|PromoCard|PromoWidget|RaffleBanner|GiveawayBanner|SalesBanner|ActionBanner|MarketingBanner|Gigs?Promo|SpecialOffer|Brandspace)[^\"]*\""
+                            + "|(?:utm_campaign=|/promo/|/raffle\\b|/giveaway\\b|/special/|brandspace)"
+                            + "|(?:from_block|widget_name|target_page)\"?\\s*[:=]\\s*\"?[^,}\"\\s]*(?:promo|banner|raffle|giveaway|brandspace|gigs?_promo)",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static final java.util.regex.Pattern SERP_BEDUIN_PROMO_COPY =
+            java.util.regex.Pattern.compile(
+                    "розыгрыш|шанс[\\s\\u00A0]+на[\\s\\u00A0]+\\d|призовой[\\s\\u00A0]+фонд|выиграй|упростили[\\s\\u00A0]+перепродажу|портал[\\s\\u00A0]+призов",
+                    java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+
+    /**
      * Called at the entry of the legacy SERP element converter: returns the network
      * elements without promo banners, so no adapter row is built for them. The
      * original list is returned when there is nothing to drop. Fail-open.
@@ -453,10 +486,11 @@ public final class AdCleanup {
             return elements;
         }
         try {
+            String beduinWidgetClass = serpBeduinV2WidgetClassName();
             java.util.ArrayList<Object> kept = null;
             for (int i = 0; i < elements.size(); i++) {
                 Object element = elements.get(i);
-                boolean banner = element != null && SERP_BANNER_MODELS.contains(element.getClass().getName());
+                boolean banner = isSerpBannerElement(element, beduinWidgetClass);
                 if (banner) {
                     if (kept == null) {
                         kept = new java.util.ArrayList<>(elements.subList(0, i));
@@ -469,6 +503,61 @@ public final class AdCleanup {
         } catch (Throwable ignored) {
             return elements;
         }
+    }
+
+    private static boolean isSerpBannerElement(Object element, String beduinWidgetClass) {
+        if (element == null) {
+            return false;
+        }
+        String clsName = element.getClass().getName();
+        if (SERP_BANNER_MODELS.contains(clsName)) {
+            return true;
+        }
+        boolean isBeduinWidget = (beduinWidgetClass != null && !beduinWidgetClass.isEmpty())
+                ? beduinWidgetClass.equals(clsName)
+                : clsName.endsWith(".SerpBeduinV2Widget");
+        if (!isBeduinWidget) {
+            return false;
+        }
+        return isPromoBeduinSerpWidget(element);
+    }
+
+    /**
+     * Package-private helper (also testable directly) that distinguishes promo/raffle
+     * {@code SerpBeduinV2Widget} banners from functional Beduin vertical widgets
+     * (such as "Кабинет соискателя").
+     */
+    static boolean isPromoBeduinSerpWidget(Object widget) {
+        try {
+            String id = null;
+            try {
+                Object rawId = widget.getClass().getMethod("getId").invoke(widget);
+                if (rawId instanceof String) {
+                    id = (String) rawId;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (id != null && !id.isEmpty() && SERP_BEDUIN_PROMO_ID.matcher(id).find()) {
+                return true;
+            }
+            String serialized = String.valueOf(widget);
+            if (serialized == null || serialized.isEmpty()) {
+                return false;
+            }
+            return isPromoBeduinSerpPayload(serialized);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isPromoBeduinSerpPayload(String payload) {
+        if (payload == null || payload.isEmpty()) {
+            return false;
+        }
+        if (SERP_BEDUIN_PROMO_META.matcher(payload).find()) {
+            return true;
+        }
+        return SERP_BEDUIN_PROMO_COPY.matcher(payload).find();
     }
 
     /**
